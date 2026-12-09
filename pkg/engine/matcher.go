@@ -155,8 +155,8 @@ func (m *CompositeMatcher) matchPercentChange(rule *Rule, tick feed.Tick, state 
 		state.LastTriggerSeq = tick.Sequence
 	}
 
-	// Re-arm when change drops below threshold
-	if math.Abs(change) < percentThreshold*0.9 {
+	// Re-arm when change drops below threshold (only if already triggered)
+	if state.Triggered && math.Abs(change) < percentThreshold*0.9 {
 		state.Triggered = false
 		state.BasePrice = tick.Price
 		state.BaseTimestamp = tick.Timestamp

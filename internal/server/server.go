@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"time"
@@ -72,8 +73,9 @@ func NewServer(
 	// Health
 	router.HandleFunc("/healthz", s.handleHealth).Methods("GET")
 
-	// Static files
-	router.PathPrefix("/").Handler(http.FileServer(http.FS(staticFS)))
+	// Static files - serve from the static subdirectory
+	staticSub, _ := fs.Sub(staticFS, "static")
+	router.PathPrefix("/").Handler(http.FileServer(http.FS(staticSub)))
 
 	s.httpServer = &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Addr, cfg.Port),
