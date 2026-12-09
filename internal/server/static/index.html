@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Alert Engine Dashboard</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 20px;
+        }
+        .container { max-width: 1400px; margin: 0 auto; }
+        h1 { font-size: 32px; margin-bottom: 20px; color: #60a5fa; }
+        h2 { font-size: 20px; margin: 20px 0 10px; color: #94a3b8; }
+        
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+        .stat-card {
+            background: #1e293b;
+            padding: 20px;
+            border-radius: 8px;
+            border: 1px solid #334155;
+        }
+        .stat-label { font-size: 12px; color: #94a3b8; text-transform: uppercase; }
+        .stat-value { font-size: 28px; font-weight: bold; color: #60a5fa; margin-top: 5px; }
+        
+        .section {
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; color: #94a3b8; font-size: 14px; }
+        input, select {
+            width: 100%;
+            padding: 10px;
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 4px;
+            color: #e2e8f0;
+            font-size: 14px;
+        }
+        
+        button {
+            background: #3b82f6;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        button:hover { background: #2563eb; }
+        
+        .rules-list, .alerts-list {
+            margin-top: 10px;
+        }
+        .rule-item, .alert-item {
+            background: #0f172a;
+            padding: 15px;
+            margin-bottom: 10px;
+            border-radius: 4px;
+            border: 1px solid #334155;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .rule-info { flex: 1; }
+        .rule-desc { font-size: 14px; margin-bottom: 5px; }
+        .rule-meta { font-size: 12px; color: #64748b; }
+        .btn-delete {
+            background: #ef4444;
+            padding: 8px 15px;
+            font-size: 12px;
+        }
+        .btn-delete:hover { background: #dc2626; }
+        
+        .alert-item {
+            border-left: 3px solid #22c55e;
+        }
+        .alert-time { font-size: 12px; color: #64748b; }
+        .alert-msg { margin: 5px 0; }
+        
+        .status-indicator {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            margin-right: 5px;
+        }
+        .status-connected { background: #22c55e; }
+        .status-disconnected { background: #ef4444; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🚨 Alert Engine Dashboard</h1>
+        
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-label">Ticks Processed</div>
+                <div class="stat-value" id="stat-ticks">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Alerts Triggered</div>
+                <div class="stat-value" id="stat-alerts">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Active Rules</div>
+                <div class="stat-value" id="stat-rules">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">P99 Latency</div>
+                <div class="stat-value" id="stat-latency">0ms</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Dedup Count</div>
+                <div class="stat-value" id="stat-dedup">0</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">
+                    Feed Status
+                    <span class="status-indicator" id="feed-status"></span>
+                </div>
+                <div class="stat-value" id="stat-feed-rate">0/s</div>
+            </div>
+        </div>
+        
+        <div class="section">
+            <h2>Create Alert Rule</h2>
+            <form id="rule-form">
+                <div class="form-group">
+                    <label>User ID</label>
+                    <input type="text" id="user-id" value="demo-user" required>
+                </div>
+                <div class="form-group">
+                    <label>Symbol</label>
+                    <input type="text" id="symbol" placeholder="e.g., SYM0001" required>
+                </div>
+                <div class="form-group">
+                    <label>Rule Type</label>
+                    <select id="rule-type">
+                        <option value="price_above">Price Above</option>
+                        <option value="price_below">Price Below</option>
+                        <option value="price_cross">Price Cross</option>
+                        <option value="percent_change">Percent Change</option>
+                        <option value="volume_spike">Volume Spike</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Threshold</label>
+                    <input type="number" id="threshold" step="0.01" placeholder="e.g., 100.00" required>
+                </div>
+                <div class="form-group">
+                    <label>Description</label>
+                    <input type="text" id="description" placeholder="e.g., Alert when price above $100" required>
+                </div>
+                <button type="submit">Create Rule</button>
+            </form>
+        </div>
+        
+        <div class="section">
+            <h2>Active Rules</h2>
+            <div class="rules-list" id="rules-list">
+                <p style="color: #64748b;">No rules created yet.</p>
+            </div>
+        </div>
+        
+        <div class="section">
+            <h2>Live Alerts</h2>
+            <div class="alerts-list" id="alerts-list">
+                <p style="color: #64748b;">Waiting for alerts...</p>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        const API_BASE = '/api';
+        
+        // Load stats
+        async function loadStats() {
+            try {
+                const res = await fetch(`${API_BASE}/stats`);
+                const data = await res.json();
+                
+                document.getElementById('stat-ticks').textContent = data.engine.ticks_processed.toLocaleString();
+                document.getElementById('stat-alerts').textContent = data.engine.alerts_triggered.toLocaleString();
+                document.getElementById('stat-rules').textContent = data.engine.rules_active;
+                document.getElementById('stat-latency').textContent = data.engine.p99_latency_ms.toFixed(2) + 'ms';
+                document.getElementById('stat-dedup').textContent = data.delivery.duplicates.toLocaleString();
+                
+                const feedStatus = document.getElementById('feed-status');
+                feedStatus.className = 'status-indicator ' + (data.feed.connected ? 'status-connected' : 'status-disconnected');
+                
+                document.getElementById('stat-feed-rate').textContent = (data.feed.ticks_received / 60).toFixed(0) + '/s';
+            } catch (err) {
+                console.error('Failed to load stats:', err);
+            }
+        }
+        
+        // Load rules
+        async function loadRules() {
+            try {
+                const res = await fetch(`${API_BASE}/rules`);
+                const rules = await res.json();
+                
+                const list = document.getElementById('rules-list');
+                if (rules.length === 0) {
+                    list.innerHTML = '<p style="color: #64748b;">No rules created yet.</p>';
+                } else {
+                    list.innerHTML = rules.map(rule => `
+                        <div class="rule-item">
+                            <div class="rule-info">
+                                <div class="rule-desc">${rule.description}</div>
+                                <div class="rule-meta">${rule.symbol} | ${rule.type} | Threshold: ${JSON.stringify(rule.params)}</div>
+                            </div>
+                            <button class="btn-delete" onclick="deleteRule('${rule.id}')">Delete</button>
+                        </div>
+                    `).join('');
+                }
+            } catch (err) {
+                console.error('Failed to load rules:', err);
+            }
+        }
+        
+        // Delete rule
+        async function deleteRule(id) {
+            try {
+                await fetch(`${API_BASE}/rules/${id}`, { method: 'DELETE' });
+                loadRules();
+            } catch (err) {
+                console.error('Failed to delete rule:', err);
+            }
+        }
+        
+        // Create rule
+        document.getElementById('rule-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const rule = {
+                user_id: document.getElementById('user-id').value,
+                symbol: document.getElementById('symbol').value,
+                type: document.getElementById('rule-type').value,
+                description: document.getElementById('description').value,
+                params: {
+                    threshold: parseFloat(document.getElementById('threshold').value)
+                }
+            };
+            
+            try {
+                await fetch(`${API_BASE}/rules`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(rule)
+                });
+                
+                e.target.reset();
+                loadRules();
+                alert('Rule created successfully!');
+            } catch (err) {
+                alert('Failed to create rule: ' + err.message);
+            }
+        });
+        
+        // Listen to alert stream
+        const eventSource = new EventSource(`${API_BASE}/alerts/stream`);
+        eventSource.onmessage = (event) => {
+            const alert = JSON.parse(event.data);
+            const list = document.getElementById('alerts-list');
+            
+            if (list.querySelector('p')) {
+                list.innerHTML = '';
+            }
+            
+            const alertEl = document.createElement('div');
+            alertEl.className = 'alert-item';
+            alertEl.innerHTML = `
+                <div>
+                    <div class="alert-time">${new Date(alert.trigger_time).toLocaleTimeString()}</div>
+                    <div class="alert-msg"><strong>${alert.symbol}</strong> @ $${alert.trigger_price.toFixed(2)}</div>
+                    <div style="font-size: 14px; color: #94a3b8;">${alert.message}</div>
+                </div>
+            `;
+            list.insertBefore(alertEl, list.firstChild);
+            
+            // Keep only last 20 alerts
+            while (list.children.length > 20) {
+                list.removeChild(list.lastChild);
+            }
+        };
+        
+        // Initial load and periodic refresh
+        loadStats();
+        loadRules();
+        setInterval(loadStats, 2000);
+        setInterval(loadRules, 10000);
+    </script>
+</body>
+</html>
