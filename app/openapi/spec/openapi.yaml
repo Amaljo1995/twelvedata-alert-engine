@@ -162,7 +162,7 @@ paths:
       description: |
         Public endpoint. Call with Content-Type application/json only;
         no Authorization header. Each tick price must be > 0; timestamps
-        must be RFC3339 and later than the symbol's previous tick. Symbols
+        must be RFC3339 and not earlier than the symbol's previous tick (equal is in order). Symbols
         start with EVAL: and are at most 64 characters. Concurrent batches
         sharing a symbol are serialised; batches are applied in one SQLite
         transaction.

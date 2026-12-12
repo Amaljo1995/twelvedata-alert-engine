@@ -479,7 +479,7 @@ func validateEvalTickShape(ticks []Tick) error {
 		if t.Price <= 0 {
 			return apperr.Invalid("ticks[%d].price: must be a positive number", i)
 		}
-		if prev, ok := last[t.Symbol]; ok && !t.Timestamp.After(prev) {
+		if prev, ok := last[t.Symbol]; ok && t.Timestamp.Before(prev) {
 			return apperr.Invalid("ticks[%d].timestamp: %s is before the previous tick",
 				i, formatTS(t.Timestamp))
 		}
@@ -497,7 +497,7 @@ func (s *Service) validateEvalTickOrder(ctx context.Context, ticks []Tick) error
 		checked[t.Symbol] = true
 		if stored, _, ok, err := s.evalTicks.Last(ctx, t.Symbol); err != nil {
 			return err
-		} else if ok && !t.Timestamp.After(stored) {
+		} else if ok && t.Timestamp.Before(stored) {
 			return apperr.Invalid("ticks[%d].timestamp: %s is before the previous tick",
 				i, formatTS(t.Timestamp))
 		}

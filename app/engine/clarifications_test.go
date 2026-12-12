@@ -105,3 +105,19 @@ func TestEvalGapCreatesNoCandles(t *testing.T) {
 		t.Fatalf("alerts = %v, want one at 10:06:30 (second real candle), not at 10:05:30", got)
 	}
 }
+
+// Equal timestamps for one symbol are in order (QA P1): accepted, and a rule
+// that fires twice at the same timestamp stores two alerts.
+func TestEvalEqualTimestampsAccepted(t *testing.T) {
+	sym := "EVAL:EQ"
+	svc, alerts := clarEngine(t, sym, `{"left":{"price":{}},"op":"gt","right":{"value":1}}`)
+	evalTicks(t, svc, sym, clarBase, [2]float64{0.1, 2}, [2]float64{0.1, 0.5}, [2]float64{0.1, 3})
+	if got := alerts(); len(got) != 2 {
+		t.Fatalf("want 2 alerts at the same timestamp, got %v", got)
+	}
+	evalTicks(t, svc, sym, clarBase, [2]float64{0.1, 0.5})
+	ticks := []Tick{{Symbol: sym, Price: 1, Timestamp: clarBase}}
+	if _, err := svc.ApplyEvalTicks(context.Background(), ticks); err == nil {
+		t.Fatal("an older timestamp must still be rejected")
+	}
+}

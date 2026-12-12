@@ -100,9 +100,12 @@ func TestOutOfOrderAfterStoredLastRejects(t *testing.T) {
 	if _, err := h.eng.ApplyEvalTicks(h.ctx, []engine.Tick{{Symbol: sym, Price: 1, Timestamp: t0}}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := h.eng.ApplyEvalTicks(h.ctx, []engine.Tick{{Symbol: sym, Price: 2, Timestamp: t0}})
+	_, err := h.eng.ApplyEvalTicks(h.ctx, []engine.Tick{{Symbol: sym, Price: 2, Timestamp: t0.Add(-time.Second)}})
 	if err == nil {
-		t.Fatal("expected error for tick not after stored last")
+		t.Fatal("expected error for tick before stored last")
+	}
+	if _, err := h.eng.ApplyEvalTicks(h.ctx, []engine.Tick{{Symbol: sym, Price: 2, Timestamp: t0}}); err != nil {
+		t.Fatalf("equal timestamp is in order: %v", err)
 	}
 }
 

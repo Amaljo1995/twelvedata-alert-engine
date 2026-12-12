@@ -135,6 +135,8 @@ Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
 - **`EVAL:` symbols** behave like real symbols fed by `/eval/ticks`. An interval with no ticks
   produces no candle, and nothing is filled in. With no API warm-up, an indicator that lacks
   enough candles makes its comparison false, so no alert fires.
+- **Tick order:** ticks for one symbol may share a timestamp (equal counts as in order). Only
+  an earlier timestamp is a `400`.
 - **Crosses** of an indicator are true only on the tick that closes the candle where the cross
   happened, and false on later ticks.
 - **WebSocket timestamps** give the minute the price belongs to, and that picks the candle.

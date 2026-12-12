@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -18,6 +19,7 @@ type writeBuf struct {
 	states   map[string]alert.FireState // ruleID\x00symbol -> latest
 	stateOrd []string                   // keys in first-seen order
 	evals    map[string]bufferedEval
+	alertIDs map[string]int
 }
 
 type bufferedEval struct {
@@ -56,10 +58,20 @@ func splitStateKey(k string) (ruleID, symbol string) {
 	return k, ""
 }
 
+// addAlert keeps alert IDs unique within a batch: equal tick timestamps are in
+// order, so one rule can fire twice at the same timestamp (true, false, true).
 func (b *writeBuf) addAlert(a alert.Alert) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.alertIDs == nil {
+		b.alertIDs = map[string]int{}
+	}
+	base := a.AlertID
+	if n := b.alertIDs[base]; n > 0 {
+		a.AlertID = fmt.Sprintf("%s-%d", base, n+1)
+	}
+	b.alertIDs[base]++
 	b.alerts = append(b.alerts, a)
-	b.mu.Unlock()
 }
 
 func (b *writeBuf) putState(ruleID, symbol string, st alert.FireState) {
