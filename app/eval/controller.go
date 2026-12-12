@@ -37,17 +37,27 @@ func (c *Controller) ticks(ctx *gin.Context) {
 		httpx.BadRequest(ctx, "malformed JSON")
 		return
 	}
+	received := time.Now().UTC()
 	ticks := make([]engine.Tick, 0, len(req.Ticks))
 	for i, t := range req.Ticks {
+		if t.Price <= 0 {
+			httpx.BadRequest(ctx, "ticks["+itoa(i)+"].price: must be a positive number")
+			return
+		}
 		ts, err := time.Parse(time.RFC3339Nano, t.Timestamp)
 		if err != nil {
 			ts, err = time.Parse(time.RFC3339, t.Timestamp)
 		}
 		if err != nil {
-			httpx.BadRequest(ctx, "ticks["+itoa(i)+"]: invalid timestamp")
+			httpx.BadRequest(ctx, "ticks["+itoa(i)+"].timestamp: must be a valid RFC3339 timestamp")
 			return
 		}
-		ticks = append(ticks, engine.Tick{Symbol: t.Symbol, Price: t.Price, Timestamp: ts.UTC()})
+		ticks = append(ticks, engine.Tick{
+			Symbol:     t.Symbol,
+			Price:      t.Price,
+			Timestamp:  ts.UTC(),
+			ReceivedAt: received,
+		})
 	}
 	n, err := c.engine.ApplyEvalTicks(ctx.Request.Context(), ticks)
 	if err != nil {

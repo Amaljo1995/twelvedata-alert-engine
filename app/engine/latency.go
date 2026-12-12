@@ -8,7 +8,7 @@ import (
 
 const latencySampleCap = 4096
 
-// LatencyTracker records tick-to-alert detection delays (detected_at - triggered_at).
+// LatencyTracker records receive-to-alert detection delays (detected_at - ReceivedAt).
 type LatencyTracker struct {
 	mu      sync.Mutex
 	samples []time.Duration

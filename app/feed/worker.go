@@ -121,6 +121,8 @@ func (w *Worker) session(ctx context.Context) error {
 	w.connectedAt = time.Now()
 	w.subscribed = map[string]bool{}
 	w.mu.Unlock()
+	// Cold start / reconnect: re-warm indicators from REST so RSI/MACD match API.
+	w.engine.InvalidateIndicatorWarm()
 	w.log.Info("websocket connected", "url", stripKey(w.feedURL))
 
 	if err := w.resync(ctx, conn); err != nil {
@@ -280,7 +282,12 @@ func (w *Worker) handleMessage(ctx context.Context, data []byte) {
 	if ts.After(now) {
 		ts = now
 	}
-	_ = w.engine.ProcessTick(ctx, engine.Tick{Symbol: symbol, Price: price, Timestamp: ts})
+	_ = w.engine.ProcessTick(ctx, engine.Tick{
+		Symbol:     symbol,
+		Price:      price,
+		Timestamp:  ts,
+		ReceivedAt: now,
+	})
 }
 
 func mathModf(f float64) (float64, float64) {

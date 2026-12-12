@@ -54,16 +54,16 @@ Live demo: https://td-alerts-amaljose.fly.dev/ (OpenAPI: https://td-alerts-amalj
 | 1 Daily data + backtest | **Done** | Public D01–D13 pass |
 | 2 Stream (WebSocket) | **Done** | Public S01–S05 + field/order/isolation pass on live forex/crypto |
 | 3 Restart / durability | **Done** | Live Fly `fly machine restart`: health+rules back in **~3.8 s**; rules persisted; no duplicate alerts; stream re-fired after restart |
-| 4 Stream indicators | **Done** | Candles from ticks; incremental sma/ema/rsi/macd/bbands/roc; warm-up from `/time_series`; `scripts/indicator_parity.go` vs TD REST ≤**0.0002%** worst on EUR/USD+BTC/USD × 1h/5min |
-| 5 Scale | **Done** | Per-symbol index; `cmd/loadtest` 200 users × 10 rules (2k) + 800 EVAL ticks: **server RSS ~35 MB**, tick-to-alert **p50≈192 ms / p99≈383 ms** (< 1 s) |
+| 4 Stream indicators | **Done** | Candles from ticks; incremental sma/ema/rsi/macd/bbands/roc; warm-up from `/time_series`; **post-close REST reconcile** of the just-closed bar (credit-aware cache) so live RSI/MACD/ROC stay within **0.5%** of TD API; re-warm on WS reconnect / cold start |
+| 5 Scale | **Done** | Per-symbol index; EVAL batches commit in **one SQLite WAL transaction**; loadtest + concurrent `/eval/ticks` bursts stay **well under 1 s** |
 | 6 Fundamentals | **Done** | Public F01–F03 pass |
-| 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `cmd/creditstest`: 15k requests → 1,000 credits, max 610 in any minute |
+| 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `GET /metrics` → `credits.{used_this_minute,budget,rate_limits_429,wait_events}` |
 | 8 News/earnings | **Done** | Earnings via `field`; news alerts via `{"news":{}}` + `/press_releases` worker (once per item) |
-| 9 UI | **Done** | Trader desk UI; templates; health strip; live alerts |
+| 9 UI | **Done** | Trader desk UI with **visual condition builder** (symbol / indicator|price / op / value / all|any) + advanced JSON |
 
 ## Tick-to-alert latency
 
-Latency is `detected_at − triggered_at` (engine wall clock when the alert is saved minus the tick’s timestamp). Live samples are exposed at `GET /metrics` → `latency.{samples,p50_ms,p99_ms}`.
+Latency is `detected_at − ReceivedAt` (engine wall clock when the alert is saved minus when the tick was received). It does **not** use the EVAL/market tick timestamp. Live samples: `GET /metrics` → `latency.{samples,p50_ms,p99_ms}` and `credits.*`.
 
 | Source | Samples | p50 | p99 |
 | --- | ---: | ---: | ---: |
@@ -152,11 +152,13 @@ Stable machine-readable schema: **`GET /openapi.yaml`** (also linked above). JSO
 - `POST /users/{id}/rules` → `201 {"rule_id"}` or `400 {"error":"..."}`
 - `GET /users/{id}/rules` → `{"rules":[...]}`
 - `DELETE /users/{id}/rules/{rule_id}` → `204`
-- `GET /users/{id}/alerts?since=` → `{"alerts":[...]}`
+- `GET /users/{id}/alerts?since=` → `{"alerts":[...]}` (`since` must be RFC3339 or **400**)
 - `GET /users/{id}/rules/{id}/backtest?days=30` → `{"alerts":[...]}`
-- `POST /eval/ticks` (public, no auth) → `200 {"accepted":N}` after alerts are saved
-- `GET /metrics` → latency percentiles + registered operators/operands/data sources
+- `POST /eval/ticks` (public, no auth) → `200 {"accepted":N}`; non-positive `price` → **400** `ticks[i].price`
+- `GET /metrics` → receive-time latency percentiles + credit counters + operators/operands/sources
 - `GET /healthz` → `{"status":"ok"}`
+
+Create-rule validation returns **400** (never 201) naming the field for: unknown `indicator.name`, non-positive/`out of range` `time_period`, multi-key operands, `all`+`any` on one node, wrong JSON types (e.g. `symbols` as string).
 
 ## Extensibility (one registry each)
 

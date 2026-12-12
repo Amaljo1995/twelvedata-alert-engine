@@ -13,11 +13,14 @@ func Open(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir data: %w", err)
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1) // sqlite: single writer
+	// WAL allows concurrent readers while one writer holds a transaction.
+	// MaxOpenConns must be >1 or ApplyEvalTicks' write tx deadlocks ListBySymbol.
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(8)
 	if err := migrate(db); err != nil {
 		_ = db.Close()
 		return nil, err

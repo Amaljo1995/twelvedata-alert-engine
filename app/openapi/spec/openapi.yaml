@@ -110,6 +110,7 @@ paths:
           schema: { type: string }
         - in: query
           name: since
+          description: RFC3339 timestamp; invalid values return 400 naming "since"
           schema: { type: string, format: date-time }
       responses:
         "200":
@@ -122,12 +123,18 @@ paths:
                   alerts:
                     type: array
                     items: { $ref: "#/components/schemas/Alert" }
+        "400":
+          description: Invalid since timestamp
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /eval/ticks:
     post:
       summary: Inject EVAL ticks into the live pipeline (public, no auth)
       description: |
         Public endpoint. Call with Content-Type application/json only;
-        no Authorization header.
+        no Authorization header. Each tick price must be > 0; timestamps
+        must be RFC3339. Batches are applied in one SQLite transaction.
       requestBody:
         required: true
         content:
@@ -139,9 +146,10 @@ paths:
                   type: array
                   items:
                     type: object
+                    required: [symbol, price, timestamp]
                     properties:
                       symbol: { type: string }
-                      price: { type: number }
+                      price: { type: number, exclusiveMinimum: 0 }
                       timestamp: { type: string, format: date-time }
       responses:
         "200":
@@ -153,13 +161,16 @@ paths:
                 properties:
                   accepted: { type: integer }
         "400":
-          description: Rejected (all-or-nothing)
+          description: Rejected (all-or-nothing); error names the field (e.g. ticks[0].price)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
   /metrics:
     get:
-      summary: Latency percentiles and registered operators/operands/sources
+      summary: Detection latency (receive→alert) and credit counters
+      description: |
+        latency is detected_at − tick receive time (not the EVAL/market timestamp).
+        credits exposes used_this_minute, budget (610), rate_limits_429, wait_events.
       responses:
         "200":
           description: Engine metrics
@@ -174,6 +185,15 @@ paths:
                       samples: { type: integer }
                       p50_ms: { type: number }
                       p99_ms: { type: number }
+                  credits:
+                    type: object
+                    properties:
+                      used_this_minute: { type: integer }
+                      budget: { type: integer }
+                      rate_limits_429: { type: integer }
+                      wait_events: { type: integer }
+                      total: { type: integer }
+                      window_start: { type: string, format: date-time }
   /healthz:
     get:
       summary: Health check
@@ -205,8 +225,14 @@ components:
           items: { type: string }
         condition: { $ref: "#/components/schemas/Condition" }
     Condition:
-      description: Nested all/any/comparison
+      description: |
+        Nested all/any/comparison. A node may use exactly one of all or any,
+        or a comparison (left/op/right). Operands must have exactly one key
+        (price|value|indicator|field|news). Indicator names: sma, ema, rsi,
+        macd, bbands, roc. time_period must be a positive integer when required.
+        Wrong JSON types and unknown fields return 400 naming the field.
       type: object
+      additionalProperties: true
     Alert:
       type: object
       properties:
