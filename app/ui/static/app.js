@@ -15,7 +15,7 @@
   const KIND_LABELS = {
     price: "Price", indicator: "Indicator", field: "Fundamental", value: "Value", news: "Fresh news", raw: "Custom JSON",
   };
-  // Stream indicators are computed in-process for these names only; daily rules accept any Twelve Data indicator.
+  // The API accepts exactly these indicator names; all but macd require time_period.
   const INDICATORS = [
     { name: "rsi", label: "RSI", period: "14" },
     { name: "sma", label: "SMA", period: "20" },
@@ -440,13 +440,12 @@
   function appendIndicator(wrap, n, o, cls, key, textInput) {
     const known = INDICATORS.find((i) => i.name === o.name);
     const nameOpts = INDICATORS.map((i) => ({ value: i.name, label: i.label }));
-    if (state.mode === "daily" || !known) nameOpts.push({ value: CUSTOM_IND, label: "Other Twelve Data indicator…" });
+    if (!known) nameOpts.push({ value: CUSTOM_IND, label: "Unsupported name (from JSON)", disabled: true });
     wrap.append(select({
       class: cls("ind-name", "name"), "data-key": key("name"), "aria-label": "Indicator",
       onchange: (e) => {
-        const v = e.target.value;
-        if (v === CUSTOM_IND) { o.name = ""; }
-        else { o.name = v; o.period = INDICATORS.find((i) => i.name === v).period; }
+        o.name = e.target.value;
+        o.period = INDICATORS.find((i) => i.name === o.name).period;
         changed(n, true);
       },
     }, nameOpts, known ? o.name : CUSTOM_IND));
@@ -673,9 +672,9 @@
       const miss = /^missing (left|right)/.exec(text) || /^(left|right) must/.exec(text);
       return miss ? miss[1] : "node";
     }
-    if (/interval/.test(text)) return "interval";
     if (/indicator\.name/.test(text)) return "name";
     if (/time_period/.test(text)) return "period";
+    if (/interval/.test(text)) return "interval";
     if (/^value\b/.test(text)) return "value";
     if (/^field\b/.test(text)) return "field";
     return "kind";
