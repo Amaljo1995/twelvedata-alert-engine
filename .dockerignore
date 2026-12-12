@@ -1,0 +1,7 @@
+.env
+.env.*
+data/
+bin/
+.git/
+worktrees/
+**/engine*.db*

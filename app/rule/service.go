@@ -1,0 +1,81 @@
+package rule
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"strings"
+
+	"github.com/amal-jose/hackathon-alert-engine/app/condition"
+)
+
+type SymbolNotifier interface {
+	NotifySymbolsChanged()
+}
+
+type Service struct {
+	repo     *Repository
+	notifier SymbolNotifier
+}
+
+func NewService(repo *Repository, notifier SymbolNotifier) *Service {
+	return &Service{repo: repo, notifier: notifier}
+}
+
+func (s *Service) Create(ctx context.Context, userID string, req CreateRequest) (CreateResponse, error) {
+	if strings.TrimSpace(req.Name) == "" {
+		return CreateResponse{}, fmt.Errorf("name is required")
+	}
+	if len(req.Symbols) == 0 {
+		return CreateResponse{}, fmt.Errorf("symbols must be a non-empty array")
+	}
+	for i, sym := range req.Symbols {
+		if strings.TrimSpace(sym) == "" {
+			return CreateResponse{}, fmt.Errorf("symbols[%d] is empty", i)
+		}
+	}
+	if _, err := condition.ParseCondition(req.Condition); err != nil {
+		return CreateResponse{}, err
+	}
+	id := newID()
+	rule := Rule{
+		RuleID:    id,
+		UserID:    userID,
+		Name:      req.Name,
+		Symbols:   req.Symbols,
+		Condition: req.Condition,
+	}
+	if err := s.repo.Create(ctx, rule); err != nil {
+		return CreateResponse{}, err
+	}
+	if s.notifier != nil {
+		s.notifier.NotifySymbolsChanged()
+	}
+	return CreateResponse{RuleID: id}, nil
+}
+
+func (s *Service) List(ctx context.Context, userID string) ([]Rule, error) {
+	return s.repo.ListByUser(ctx, userID)
+}
+
+func (s *Service) Get(ctx context.Context, userID, ruleID string) (Rule, error) {
+	return s.repo.Get(ctx, userID, ruleID)
+}
+
+func (s *Service) Delete(ctx context.Context, userID, ruleID string) error {
+	if err := s.repo.Delete(ctx, userID, ruleID); err != nil {
+		return err
+	}
+	if s.notifier != nil {
+		s.notifier.NotifySymbolsChanged()
+	}
+	return nil
+}
+
+func newID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("r%x%x%x", b[0:4], b[4:8], b[8:12])
+}

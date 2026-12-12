@@ -1,0 +1,150 @@
+# Alert Engine (Twelve Data hackathon — backend track)
+
+Go alert engine for the Twelve Data hackathon: nested `all`/`any`/comparison rules, daily backtests, EVAL ticks, WebSocket stream, SQLite durability, stream indicators, and a trader UI.
+
+## How to run
+
+```bash
+# Put secrets in a gitignored .env (never commit):
+# TWELVEDATA_API_KEY=...
+# EVAL_TOKEN=...          # official morning token; use any value locally
+
+go build -o bin/alert-engine ./cmd/server
+./bin/alert-engine serve
+```
+
+The process loads `.env` automatically. Defaults:
+
+- `PORT=8080`
+- `DATABASE_PATH=data/engine.db`
+- `CANDLES_PATH=evals/public_candles.json` (offline daily/fundamentals)
+
+Public evals:
+
+```bash
+python3 evals/run_evals.py --url http://localhost:8080 --cases evals/public_cases.json \
+  --only validation,crud,daily,fundamentals
+python3 evals/run_evals.py --url http://localhost:8080 --cases evals/public_cases.json \
+  --only stream --stream-wait 90
+```
+
+Load test (per-symbol index / bounded memory):
+
+```bash
+make loadtest
+```
+
+Credits under load (mock upstream, no API key needed): `make creditstest`
+
+Deploy (Fly.io, always-on + volume for SQLite):
+
+```bash
+fly volumes create engine_data --region ams --size 1
+fly secrets set TWELVEDATA_API_KEY=... EVAL_TOKEN=...
+fly deploy
+```
+
+UI: `/` · OpenAPI: `/openapi.yaml` · Health: `/healthz`
+
+## Levels completed
+
+| Level | Status | Evidence |
+| --- | --- | --- |
+| 1 Daily data + backtest | **Done** | Public D01–D13 pass |
+| 2 Stream (WebSocket) | **Done** | Public S01–S05 + field/order/isolation pass on live forex/crypto |
+| 3 Restart / durability | **Done** | SQLite for rules, alerts, fire state, EVAL ticks; unit test + WS reconnect with exponential backoff (≤10s) |
+| 4 Stream indicators | **Done (local)** | Candles from ticks (1min/5min/1h); incremental sma/ema/rsi/macd/bbands/roc; warm-up from `/time_series` when keyed; fixture math within 0.5% |
+| 5 Scale | **Partial** | Per-symbol `rule_symbols` index; loadtest creates 2k rules + 2k EVAL ticks; heap stayed low |
+| 6 Fundamentals | **Done** | Public F01–F03 pass |
+| 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `cmd/creditstest`: 15k requests → 1,000 credits, max 610 in any minute |
+| 8 News/earnings | **Partial** | Earnings via `field` paths; any `field` endpoint (incl. news) resolves through the same fundamentals client |
+| 9 UI | **Done** | Templates for common rules; active list; live alerts |
+
+## How rules are found for a tick
+
+1. Tick arrives (WebSocket **or** `POST /eval/ticks`) into the **same** `engine.Service.ProcessTick`.
+2. `rule_symbols` returns only rules that include that symbol.
+3. Stream book advances candles once, refreshes indicators, then each rule’s condition AST is evaluated.
+4. `crosses_above` / `crosses_below` need a previous value — the first observation is never a crossing.
+
+## How duplicate alerts are prevented
+
+- Per `(rule_id, symbol)` fire state in SQLite: `fired` + previous left/right for crosses.
+- Fire only when `condition == true && !fired`, then set `fired=true`.
+- Re-arm only when the condition becomes false again.
+- After `kill -9`, fire state reloads from SQLite so the same true condition does not alert twice.
+- `alert_id` is unique per firing.
+
+## How credits are spent
+
+- Every Twelve Data REST call costs 1 credit (`/time_series`, indicators, fundamentals, …).
+- `market.CreditLimiter` enforces **610 credits per UTC minute** (fixed window, like Twelve Data's counter).
+  When a window is full, `Take` blocks until the next UTC minute starts. It sleeps for the time
+  left in the window, not a full minute, and there is no tight retry loop. An upstream HTTP 429 or
+  "run out of API credits" reply also waits for the next minute.
+- `market.SeriesCache` (`app/market/series_cache.go`) sits in front of every `/time_series` and
+  indicator fetch:
+  - **Coalescing:** concurrent requests for the same series share one in-flight upstream call.
+  - **TTL cache:** daily+ series are reused for `SERIES_CACHE_TTL` (default 30m) and always expire
+    at the next UTC midnight. Intraday series live at most one bar.
+  - **Batching by size:** Twelve Data charges per call, not per row. Daily fetches therefore ask for
+    at least 500 rows (larger requests round up to 1000/2500/5000), and every backtest `days` value
+    up to about 460 is sliced from that one response.
+  - Cache key: endpoint + symbol + interval (+ `time_period` for indicators). Errors are never cached.
+- WebSocket ticks do not consume REST credits.
+- `evals/public_candles.json` covers public daily/fundamentals without burning credits (local
+  candles bypass the client entirely).
+
+### Measured under load (`cmd/creditstest`)
+
+`cmd/creditstest` sends a burst of simulated users' daily backtests (`/time_series`, plus `rsi(14)`
+for half of them, with random `days` of 7–365) through the real `market.Client`. The client talks to
+an in-process mock Twelve Data server, so no API key is used and no real credits are spent. The mock
+counts upstream hits per UTC minute on its own, which cross-checks the limiter's figures.
+
+```bash
+make creditstest                                              # 610/min, 500 users x 500 symbols
+CREDIT_BUDGET=50 go run ./cmd/creditstest -users 200 -symbols 60 -requests 10
+go run ./cmd/creditstest -budget 50 -window 5s -users 200 -symbols 60 -requests 10   # ~10s demo
+```
+
+| Run | Users | Symbols | Requests | Credits spent | Unique fetches | Max credits in any minute | Duration |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `CREDIT_BUDGET=610` (default) | 500 | 500 | 15,057 | 1,000 | 1,000 | **610** (610 + 390) | 43.0s |
+| `CREDIT_BUDGET=610`, heavy | 1,000 | 1,000 | 30,020 | 2,000 | 2,000 | **610** (610 × 3 + 170) | 175.1s |
+| `CREDIT_BUDGET=50` | 200 | 60 | 3,052 | 120 | 120 | **50** (50 + 50 + 20) | 99.3s |
+| `-budget 50 -window 5s` | 200 | 60 | 3,052 | 120 | 120 | **50 per 5s** | 8.7s |
+
+- The cache and coalescing cut credits by 93–96% versus one call per request. Credits spent equals
+  the number of distinct series exactly (500 symbols × {time_series, rsi} = 1,000).
+- Even when the burst needs more than 610 unique fetches, no UTC minute goes over budget. The
+  overflow waits for the next minute, and the mock-side count matches the limiter in every window.
+- Duration depends on where in the minute the burst starts, because the windows are wall-clock
+  aligned.
+- Unit tests: `app/market/credits_test.go` injects a fake clock to prove wait-until-next-minute (for
+  example, 18.01s at :42), the budget holding under 2,000 concurrent takers, and that cancellation
+  spends nothing. `app/market/series_cache_test.go` shows 200 concurrent backtests costing 1 credit.
+
+## API
+
+Machine-readable schema: `/openapi.yaml`.
+
+- `POST /users/{id}/rules` → `201 {"rule_id"}` or `400 {"error":"..."}`
+- `GET /users/{id}/rules` → `{"rules":[...]}`
+- `DELETE /users/{id}/rules/{rule_id}` → `204`
+- `GET /users/{id}/alerts?since=` → `{"alerts":[...]}`
+- `GET /users/{id}/rules/{id}/backtest?days=30` → `{"alerts":[...]}`
+- `POST /eval/ticks` + `Authorization: Bearer <EVAL_TOKEN>` → `200 {"accepted":N}` after alerts are saved
+
+## Env
+
+| Var | Purpose |
+| --- | --- |
+| `PORT` | Listen port |
+| `DATABASE_PATH` | SQLite path |
+| `TWELVEDATA_API_KEY` | REST + WebSocket (from `.env`, never commit) |
+| `EVAL_TOKEN` | Bearer for `/eval/ticks` |
+| `FEED_URL` | WebSocket URL |
+| `CANDLES_PATH` | Local candles JSON |
+| `CREDIT_BUDGET` | Per-minute REST budget (default 610) |
+| `SERIES_CACHE_TTL` | Reuse window for daily `/time_series` + indicator responses (default `30m`; `0` = coalescing only) |

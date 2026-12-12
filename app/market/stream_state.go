@@ -1,0 +1,255 @@
+package market
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/amal-jose/hackathon-alert-engine/app/condition"
+)
+
+// StreamBook holds per-symbol candle builders and indicator state for the live/EVAL stream.
+type StreamBook struct {
+	mu      sync.Mutex
+	symbols map[string]*symbolState
+	client  *Client
+	log     *slog.Logger
+}
+
+type symbolState struct {
+	builders map[string]*CandleBuilder // interval -> builder
+	inds     map[string]indicatorSlot  // IndicatorKey -> slot
+	warmed   map[string]bool           // interval warmed
+	lastTS   time.Time
+	lastPx   float64
+}
+
+type indicatorSlot struct {
+	name     string
+	interval string
+	period   int
+	sma      *SMA
+	ema      *EMA
+	rsi      *RSI
+	roc      *ROC
+	macd     *MACD
+	bbands   *BBands
+	last     float64
+	ready    bool
+}
+
+func NewStreamBook(client *Client, log *slog.Logger) *StreamBook {
+	return &StreamBook{
+		symbols: map[string]*symbolState{},
+		client:  client,
+		log:     log,
+	}
+}
+
+func (b *StreamBook) EnsureIndicators(symbol string, inds []*condition.Indicator) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := b.getLocked(symbol)
+	for _, ind := range inds {
+		if ind == nil {
+			continue
+		}
+		if ind.Interval == "1day" {
+			continue // daily handled via REST/backtest
+		}
+		key := condition.IndicatorKey(ind)
+		if _, ok := st.inds[key]; ok {
+			continue
+		}
+		slot := indicatorSlot{name: ind.Name, interval: ind.Interval, period: ind.TimePeriod}
+		switch strings.ToLower(ind.Name) {
+		case "sma":
+			slot.sma = NewSMA(ind.TimePeriod)
+		case "ema":
+			slot.ema = NewEMA(ind.TimePeriod)
+		case "rsi":
+			p := ind.TimePeriod
+			if p == 0 {
+				p = 14
+			}
+			slot.rsi = NewRSI(p)
+		case "roc":
+			p := ind.TimePeriod
+			if p == 0 {
+				p = 9
+			}
+			slot.roc = NewROC(p)
+		case "macd":
+			slot.macd = NewMACD(12, 26, 9)
+		case "bbands":
+			p := ind.TimePeriod
+			if p == 0 {
+				p = 20
+			}
+			slot.bbands = NewBBands(p, 2)
+		default:
+			// unsupported on stream path for now
+			continue
+		}
+		st.inds[key] = slot
+		if _, ok := st.builders[ind.Interval]; !ok {
+			st.builders[ind.Interval] = NewCandleBuilder(ind.Interval)
+		}
+	}
+}
+
+func (b *StreamBook) getLocked(symbol string) *symbolState {
+	st, ok := b.symbols[symbol]
+	if !ok {
+		st = &symbolState{
+			builders: map[string]*CandleBuilder{},
+			inds:     map[string]indicatorSlot{},
+			warmed:   map[string]bool{},
+		}
+		b.symbols[symbol] = st
+	}
+	return st
+}
+
+// WarmFromAPI loads closed candles for needed intervals and seeds indicators.
+// EVAL: symbols are skipped (no warm-up).
+func (b *StreamBook) WarmFromAPI(ctx context.Context, symbol string) error {
+	if strings.HasPrefix(symbol, "EVAL:") {
+		return nil
+	}
+	if b.client == nil || !b.client.HasAPIKey() {
+		return nil
+	}
+	b.mu.Lock()
+	st := b.getLocked(symbol)
+	intervals := map[string]bool{}
+	for _, slot := range st.inds {
+		intervals[slot.interval] = true
+	}
+	b.mu.Unlock()
+
+	for interval := range intervals {
+		b.mu.Lock()
+		already := st.warmed[interval]
+		b.mu.Unlock()
+		if already {
+			continue
+		}
+		series, err := b.client.TimeSeries(ctx, symbol, interval, 300)
+		if err != nil {
+			return err
+		}
+		b.mu.Lock()
+		for _, v := range series {
+			b.applyCloseLocked(st, interval, v.Close)
+		}
+		st.warmed[interval] = true
+		b.mu.Unlock()
+		b.log.Info("warmed indicators", "symbol", symbol, "interval", interval, "candles", len(series))
+	}
+	return nil
+}
+
+// OnTick updates candles/indicators and returns current indicator snapshot values.
+func (b *StreamBook) OnTick(symbol string, price float64, ts time.Time) map[string]float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := b.getLocked(symbol)
+	st.lastPx = price
+	st.lastTS = ts
+
+	// Ensure default builders for common intervals exist once any stream rule uses them.
+	for _, interval := range []string{"1min", "5min", "1h"} {
+		if _, ok := st.builders[interval]; !ok && len(st.inds) > 0 {
+			// only create if some indicator needs it
+			need := false
+			for _, slot := range st.inds {
+				if slot.interval == interval {
+					need = true
+					break
+				}
+			}
+			if need {
+				st.builders[interval] = NewCandleBuilder(interval)
+			}
+		}
+	}
+
+	for interval, builder := range st.builders {
+		closed, ok := builder.Add(price, ts)
+		if ok && closed != nil {
+			b.applyCloseLocked(st, interval, closed.Close)
+		}
+	}
+	return b.snapshotLocked(st)
+}
+
+func (b *StreamBook) applyCloseLocked(st *symbolState, interval string, close float64) {
+	for key, slot := range st.inds {
+		if slot.interval != interval {
+			continue
+		}
+		var v float64
+		switch {
+		case slot.sma != nil:
+			v = slot.sma.Update(close)
+			slot.ready = slot.sma.ready
+		case slot.ema != nil:
+			v = slot.ema.Update(close)
+			slot.ready = slot.ema.ready
+		case slot.rsi != nil:
+			v = slot.rsi.Update(close)
+			slot.ready = slot.rsi.ready
+		case slot.roc != nil:
+			v = slot.roc.Update(close)
+			slot.ready = slot.roc.ready
+		case slot.macd != nil:
+			v, _, _ = slot.macd.Update(close)
+			slot.ready = slot.macd.ready
+		case slot.bbands != nil:
+			v, _, _ = slot.bbands.Update(close)
+			slot.ready = slot.bbands.ready
+		}
+		if !math.IsNaN(v) {
+			slot.last = v
+		}
+		st.inds[key] = slot
+	}
+}
+
+func (b *StreamBook) snapshotLocked(st *symbolState) map[string]float64 {
+	out := map[string]float64{}
+	for key, slot := range st.inds {
+		if slot.ready {
+			out[key] = slot.last
+		}
+	}
+	return out
+}
+
+// IndicatorSnapshot returns current ready indicator values without advancing candles.
+func (b *StreamBook) IndicatorSnapshot(symbol string) map[string]float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := b.getLocked(symbol)
+	return b.snapshotLocked(st)
+}
+
+// Stats returns approximate symbol count for memory checks.
+func (b *StreamBook) Stats() (symbols, indicators int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	symbols = len(b.symbols)
+	for _, st := range b.symbols {
+		indicators += len(st.inds)
+	}
+	return symbols, indicators
+}
+
+func IndicatorNeedKey(name, interval string, period int) string {
+	return fmt.Sprintf("%s|%s|%d", name, interval, period)
+}
