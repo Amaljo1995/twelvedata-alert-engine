@@ -69,7 +69,7 @@ Latency is `detected_at − triggered_at` (engine wall clock when the alert is s
 | Source | Samples | p50 | p99 |
 | --- | ---: | ---: | ---: |
 | In-process (`go test ./app/engine -run Latency`) | 200 | **~0.03 ms** | **~0.13 ms** |
-| Public stream evals against Fly (`run_evals.py`) | stream alerts | **~1 ms** | **~3 ms** |
+| Public stream evals against Fly (`run_evals.py`) | stream alerts | **~2 ms** | **~2 ms** |
 
 Level 5 asks for under 1 s; we stay well under that on both synthetic and live paths.
 
