@@ -28,12 +28,12 @@ func TestBacktestIgnoresTodaysOpenCandle(t *testing.T) {
 		}
 		series = append(series, market.Candle{Date: start.AddDate(0, 0, i).Format("2006-01-02"), Close: c})
 	}
-	svc := testEngineWithCandles(t, map[string][]market.Candle{"QA/USD": series})
+	svc := testEngineWithCandles(t, map[string][]market.Candle{"TST/USD": series})
 	svc.now = func() time.Time { return time.Date(2026, 12, 12, 11, 25, 0, 0, time.UTC) }
 
 	run := func(op string) []alert.BacktestAlert {
 		cond := json.RawMessage(fmt.Sprintf(`{"left":{"price":{}},"op":%q,"right":{"value":10}}`, op))
-		out, err := svc.Backtest(context.Background(), Rule{RuleID: "r-" + op, Symbols: []string{"QA/USD"}, Condition: cond}, 30)
+		out, err := svc.Backtest(context.Background(), Rule{RuleID: "r-" + op, Symbols: []string{"TST/USD"}, Condition: cond}, 30)
 		if err != nil {
 			t.Fatal(err)
 		}

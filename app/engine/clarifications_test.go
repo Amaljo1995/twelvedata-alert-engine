@@ -106,7 +106,7 @@ func TestEvalGapCreatesNoCandles(t *testing.T) {
 	}
 }
 
-// Equal timestamps for one symbol are in order (QA P1): accepted, and a rule
+// Equal timestamps for one symbol are in order: accepted, and a rule
 // that fires twice at the same timestamp stores two alerts.
 func TestEvalEqualTimestampsAccepted(t *testing.T) {
 	sym := "EVAL:EQ"

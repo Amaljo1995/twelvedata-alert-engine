@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Hostile: an earlier false sibling in `all` must not prevent crosses from
+// An earlier false sibling in `all` must not prevent crosses from
 // updating HasPrev, or the next bar can miss the crossing.
 func TestAllUpdatesCrossPrevEvenWhenSiblingFalse(t *testing.T) {
 	raw := json.RawMessage(`{

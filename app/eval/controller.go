@@ -31,7 +31,7 @@ type tickRequest struct {
 	} `json:"ticks"`
 }
 
-// ticks is public: no Authorization header required (organisers call with
+// ticks is public: no Authorization header required (clients call with
 // Content-Type: application/json only).
 func (c *Controller) ticks(ctx *gin.Context) {
 	var req tickRequest

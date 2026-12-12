@@ -120,7 +120,7 @@ Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
 
 `GET /metrics` → `stream_reconcile.{reconciles,skips,errors,max_stream_vs_api_close_drift_pct}`.
 
-### Rule semantics (organiser clarifications)
+### Rule semantics
 
 - **`output`** picks the line of a multi-line indicator: `macd` → `macd` (default),
   `macd_signal`, `macd_hist`; `bbands` → `upper_band` (default), `middle_band`, `lower_band`.
