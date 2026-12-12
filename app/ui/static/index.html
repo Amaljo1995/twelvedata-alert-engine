@@ -8,101 +8,76 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #0b1220;
-      --panel: #121a2b;
-      --line: #243049;
-      --text: #e8eef9;
-      --muted: #93a0b8;
-      --accent: #3ecf8e;
-      --warn: #f0b429;
-      --danger: #ef5b5b;
+      --bg: #0b1220; --panel: #121a2b; --line: #243049; --text: #e8eef9;
+      --muted: #93a0b8; --accent: #3ecf8e; --danger: #ef5b5b; --chip: #1c2a22;
     }
     * { box-sizing: border-box; }
     body {
-      margin: 0;
-      font-family: "IBM Plex Sans", sans-serif;
+      margin: 0; font-family: "IBM Plex Sans", sans-serif; color: var(--text);
       background:
-        radial-gradient(1200px 600px at 10% -10%, #1a2744 0%, transparent 55%),
-        radial-gradient(900px 500px at 100% 0%, #13281f 0%, transparent 45%),
+        radial-gradient(1100px 520px at 8% -10%, #1a2744 0%, transparent 55%),
+        radial-gradient(800px 480px at 100% 0%, #13281f 0%, transparent 45%),
         var(--bg);
-      color: var(--text);
       min-height: 100vh;
     }
-    header {
-      padding: 28px 24px 8px;
-      max-width: 1100px;
-      margin: 0 auto;
-    }
-    header h1 {
-      margin: 0;
-      font-size: 28px;
-      letter-spacing: -0.02em;
-    }
+    header { max-width: 1100px; margin: 0 auto; padding: 28px 24px 8px; }
+    header h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
     header p { color: var(--muted); margin: 8px 0 0; }
     main {
-      max-width: 1100px;
-      margin: 0 auto;
-      padding: 16px 24px 48px;
-      display: grid;
-      gap: 16px;
-      grid-template-columns: 1.1fr 0.9fr;
+      max-width: 1100px; margin: 0 auto; padding: 16px 24px 48px;
+      display: grid; gap: 16px; grid-template-columns: 1.1fr 0.9fr;
     }
     @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
     section {
       background: color-mix(in srgb, var(--panel) 92%, transparent);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 16px;
+      border: 1px solid var(--line); border-radius: 14px; padding: 16px;
     }
-    h2 { margin: 0 0 12px; font-size: 15px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+    h2 { margin: 0 0 12px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
     label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
     input, select, textarea {
-      width: 100%;
-      background: #0a101c;
-      border: 1px solid var(--line);
-      color: var(--text);
-      border-radius: 8px;
-      padding: 10px 12px;
-      font: inherit;
+      width: 100%; background: #0a101c; border: 1px solid var(--line); color: var(--text);
+      border-radius: 8px; padding: 10px 12px; font: inherit;
     }
-    textarea { min-height: 120px; font-family: "IBM Plex Mono", monospace; font-size: 12px; }
+    textarea { min-height: 130px; font-family: "IBM Plex Mono", monospace; font-size: 12px; }
     button {
-      margin-top: 12px;
-      background: var(--accent);
-      color: #062016;
-      border: 0;
-      border-radius: 8px;
-      padding: 10px 14px;
-      font-weight: 600;
-      cursor: pointer;
+      margin-top: 12px; background: var(--accent); color: #062016; border: 0; border-radius: 8px;
+      padding: 10px 14px; font-weight: 600; cursor: pointer;
     }
     button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
-    .row { display: flex; gap: 8px; align-items: center; }
-    .list { display: grid; gap: 8px; max-height: 420px; overflow: auto; }
-    .card {
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 10px 12px;
-      background: #0d1524;
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chip {
+      border: 1px solid var(--line); background: var(--chip); color: var(--accent);
+      border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer;
     }
+    .list { display: grid; gap: 8px; max-height: 440px; overflow: auto; }
+    .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #0d1524; }
     .card strong { display: block; margin-bottom: 4px; }
     .meta { color: var(--muted); font-size: 12px; font-family: "IBM Plex Mono", monospace; }
-    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #1c2a22; color: var(--accent); font-size: 11px; }
-    .err { color: var(--danger); font-size: 13px; margin-top: 8px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--chip); color: var(--accent); font-size: 11px; margin-right: 6px; }
+    .err { color: var(--danger); font-size: 13px; margin-top: 8px; min-height: 1.2em; }
+    .ok { color: var(--accent); font-size: 13px; margin-top: 8px; min-height: 1.2em; }
   </style>
 </head>
 <body>
   <header>
     <h1>Alert Engine</h1>
-    <p>Create a rule, watch what is active, see what fired — same pipeline as the API.</p>
+    <p>Create a rule in seconds, see what’s active, watch what fired — same pipeline as the API.</p>
   </header>
   <main>
     <section>
       <h2>Create rule</h2>
       <label>User ID</label>
       <input id="userId" value="trader-1" />
+      <label>Quick templates</label>
+      <div class="chips">
+        <button type="button" class="chip" data-tpl="btc">BTC &gt; 0</button>
+        <button type="button" class="chip" data-tpl="eur">EUR/USD crosses 1.085</button>
+        <button type="button" class="chip" data-tpl="rsi">RSI(1day) &lt; 30</button>
+        <button type="button" class="chip" data-tpl="any">any: price or RSI</button>
+      </div>
       <label>Name</label>
-      <input id="name" value="BTC above zero (demo)" />
+      <input id="name" value="BTC above zero" />
       <label>Symbols (comma-separated)</label>
       <input id="symbols" value="BTC/USD" />
       <label>Condition JSON</label>
@@ -116,20 +91,38 @@
         <button class="secondary" id="refreshBtn">Refresh</button>
       </div>
       <div class="err" id="err"></div>
+      <div class="ok" id="ok"></div>
     </section>
     <section>
       <h2>Active rules</h2>
       <div class="list" id="rules"></div>
     </section>
     <section style="grid-column: 1 / -1">
-      <h2>Fired alerts</h2>
+      <h2>Fired alerts <span class="meta" id="alertCount"></span></h2>
       <div class="list" id="alerts"></div>
     </section>
   </main>
   <script>
     const $ = (id) => document.getElementById(id);
-    const err = (msg) => { $("err").textContent = msg || ""; };
-
+    const err = (msg) => { $("err").textContent = msg || ""; $("ok").textContent = ""; };
+    const ok = (msg) => { $("ok").textContent = msg || ""; $("err").textContent = ""; };
+    const TPL = {
+      btc: { name: "BTC above zero", symbols: "BTC/USD", condition: { left: { price: {} }, op: "gt", right: { value: 0 } } },
+      eur: { name: "EUR/USD crosses above 1.085", symbols: "EUR/USD", condition: { left: { price: {} }, op: "crosses_above", right: { value: 1.085 } } },
+      rsi: { name: "AAPL RSI low", symbols: "AAPL", condition: { left: { indicator: { name: "rsi", interval: "1day", time_period: 14 } }, op: "lt", right: { value: 30 } } },
+      any: { name: "SPY any", symbols: "SPY", condition: { any: [
+        { left: { price: {} }, op: "lt", right: { value: 700 } },
+        { left: { indicator: { name: "rsi", interval: "1day", time_period: 14 } }, op: "lt", right: { value: 30 } }
+      ] } }
+    };
+    document.querySelectorAll("[data-tpl]").forEach(btn => {
+      btn.onclick = () => {
+        const t = TPL[btn.dataset.tpl];
+        $("name").value = t.name;
+        $("symbols").value = t.symbols;
+        $("condition").value = JSON.stringify(t.condition, null, 2);
+      };
+    });
     async function api(path, opts) {
       const res = await fetch(path, opts);
       const text = await res.text();
@@ -138,39 +131,43 @@
       if (!res.ok) throw new Error((body && body.error) || res.statusText);
       return body;
     }
-
     async function refresh() {
       err("");
       const user = $("userId").value.trim();
       const rules = await api(`/users/${encodeURIComponent(user)}/rules`);
       $("rules").innerHTML = (rules.rules || []).map(r => `
         <div class="card">
-          <strong>${r.name}</strong>
-          <div class="meta">${r.rule_id}</div>
-          <div class="meta">${(r.symbols || []).join(", ")}</div>
-          <button class="secondary" data-del="${r.rule_id}">Delete</button>
-        </div>`).join("") || '<div class="meta">No rules yet</div>';
+          <strong>${escapeHtml(r.name)}</strong>
+          <div class="meta">${escapeHtml(r.rule_id)}</div>
+          <div class="meta">${escapeHtml((r.symbols || []).join(", "))}</div>
+          <button class="secondary" data-del="${escapeHtml(r.rule_id)}">Delete</button>
+        </div>`).join("") || '<div class="meta">No rules yet — create one on the left.</div>';
       $("rules").querySelectorAll("[data-del]").forEach(btn => {
         btn.onclick = async () => {
           await api(`/users/${encodeURIComponent(user)}/rules/${btn.dataset.del}`, { method: "DELETE" });
+          ok("Rule deleted");
           refresh();
         };
       });
       const since = new Date(Date.now() - 24*3600*1000).toISOString();
       const alerts = await api(`/users/${encodeURIComponent(user)}/alerts?since=${encodeURIComponent(since)}`);
-      $("alerts").innerHTML = (alerts.alerts || []).slice().reverse().map(a => `
+      const list = alerts.alerts || [];
+      $("alertCount").textContent = `(${list.length})`;
+      $("alerts").innerHTML = list.slice().reverse().map(a => `
         <div class="card">
-          <span class="pill">${a.symbol}</span>
-          <strong>${a.rule_id}</strong>
-          <div class="meta">triggered ${a.triggered_at} · detected ${a.detected_at}</div>
-        </div>`).join("") || '<div class="meta">No alerts yet</div>';
+          <span class="pill">${escapeHtml(a.symbol)}</span>
+          <strong>${escapeHtml(a.rule_id)}</strong>
+          <div class="meta">triggered ${escapeHtml(a.triggered_at)} · detected ${escapeHtml(a.detected_at)}</div>
+        </div>`).join("") || '<div class="meta">No alerts yet. Stream rules fire when the market moves.</div>';
     }
-
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
     $("createBtn").onclick = async () => {
       try {
         const user = $("userId").value.trim();
         const condition = JSON.parse($("condition").value);
-        await api(`/users/${encodeURIComponent(user)}/rules`, {
+        const body = await api(`/users/${encodeURIComponent(user)}/rules`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -179,12 +176,13 @@
             condition
           })
         });
+        ok(`Created ${body.rule_id}`);
         await refresh();
       } catch (e) { err(e.message); }
     };
     $("refreshBtn").onclick = () => refresh().catch(e => err(e.message));
     refresh().catch(e => err(e.message));
-    setInterval(() => refresh().catch(() => {}), 5000);
+    setInterval(() => refresh().catch(() => {}), 4000);
   </script>
 </body>
 </html>

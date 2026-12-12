@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/alert"
@@ -40,9 +39,9 @@ type Service struct {
 	fireState *alert.FireStateRepo
 	evalTicks *alert.EvalTickRepo
 	market    *market.Client
+	book      *market.StreamBook
 	log       *slog.Logger
 
-	mu    sync.Mutex
 	subCh chan struct{}
 }
 
@@ -60,6 +59,7 @@ func NewService(
 		fireState: fireState,
 		evalTicks: evalTicks,
 		market:    marketClient,
+		book:      market.NewStreamBook(marketClient, log),
 		log:       log,
 		subCh:     make(chan struct{}, 1),
 	}
@@ -79,6 +79,26 @@ func (s *Service) ProcessTick(ctx context.Context, tick Tick) error {
 	if err != nil {
 		return err
 	}
+	if s.book != nil && len(rules) > 0 {
+		var inds []*condition.Indicator
+		for _, r := range rules {
+			node, err := condition.ParseCondition(r.Condition)
+			if err != nil {
+				continue
+			}
+			node.WalkIndicators(func(ind *condition.Indicator) {
+				inds = append(inds, ind)
+			})
+		}
+		if len(inds) > 0 {
+			s.book.EnsureIndicators(tick.Symbol, inds)
+			if err := s.book.WarmFromAPI(ctx, tick.Symbol); err != nil {
+				s.log.Warn("indicator warm-up failed", "symbol", tick.Symbol, "err", err)
+			}
+		}
+		// Advance candles once per tick (even with price-only rules, keep builders warm if any).
+		_ = s.book.OnTick(tick.Symbol, tick.Price, tick.Timestamp)
+	}
 	for _, r := range rules {
 		if err := s.evalRuleOnTick(ctx, r, tick); err != nil {
 			s.log.Error("rule eval failed", "rule_id", r.RuleID, "err", err)
@@ -92,10 +112,15 @@ func (s *Service) evalRuleOnTick(ctx context.Context, r Rule, tick Tick) error {
 	if err != nil {
 		return err
 	}
+	indVals := map[string]float64{}
+	if s.book != nil {
+		// Snapshot without advancing candles again.
+		indVals = s.book.IndicatorSnapshot(tick.Symbol)
+	}
 	snap := condition.Snapshot{
 		Symbol:     tick.Symbol,
 		Price:      tick.Price,
-		Indicators: map[string]float64{},
+		Indicators: indVals,
 		Fields:     map[string]float64{},
 		HasField:   map[string]bool{},
 	}

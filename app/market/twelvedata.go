@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -98,6 +99,11 @@ func (c *Client) Fundamentals(ctx context.Context, endpoint, symbol string) (any
 	q.Set("apikey", c.apiKey)
 	u.RawQuery = q.Encode()
 	return c.getJSON(ctx, u.String())
+}
+
+// TimeSeries fetches closed candles for an interval (uses credits).
+func (c *Client) TimeSeries(ctx context.Context, symbol, interval string, outputSize int) ([]TimeSeriesValue, error) {
+	return c.fetchTimeSeries(ctx, symbol, interval, outputSize)
 }
 
 func (c *Client) fetchTimeSeries(ctx context.Context, symbol, interval string, outputSize int) ([]TimeSeriesValue, error) {
@@ -201,11 +207,18 @@ func is429(raw any) bool {
 		}
 	}
 	if st, ok := m["status"].(string); ok && st == "error" {
-		if msg, _ := m["message"].(string); msg != "" {
-			// Twelve Data sometimes returns credit errors without 429 HTTP.
+		msg, _ := m["message"].(string)
+		// Twelve Data sometimes returns credit errors without HTTP 429.
+		if containsCredit(msg) {
+			return true
 		}
 	}
 	return false
+}
+
+func containsCredit(msg string) bool {
+	l := strings.ToLower(msg)
+	return strings.Contains(l, "api credits") || strings.Contains(l, "run out of") || strings.Contains(l, "429")
 }
 
 func parseSeries(raw any) ([]TimeSeriesValue, error) {
