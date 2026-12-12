@@ -14,6 +14,8 @@ type Snapshot struct {
 	// Fields keyed by path; missing keys mean path does not exist.
 	Fields   map[string]float64
 	HasField map[string]bool
+	// FreshNews is true only while a new news item for Symbol is evaluated.
+	FreshNews bool
 }
 
 func IndicatorKey(ind *Indicator) string {
@@ -178,6 +180,11 @@ func resolveOperand(op *Operand, snap Snapshot) (float64, bool, error) {
 		}
 		v, ok := snap.Fields[op.Field]
 		return v, ok, nil
+	case "news":
+		if snap.FreshNews {
+			return 1, true, nil
+		}
+		return 0, true, nil
 	default:
 		return 0, false, fmt.Errorf("unknown operand kind %q", op.Kind)
 	}

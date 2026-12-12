@@ -29,7 +29,7 @@ type Node struct {
 }
 
 type Operand struct {
-	Kind      string // value | price | indicator | field
+	Kind      string // value | price | indicator | field | news
 	Value     float64
 	Indicator *Indicator
 	Field     string
@@ -168,6 +168,18 @@ func parseOperand(m map[string]any) (*Operand, error) {
 			return nil, fmt.Errorf("field must be a non-empty string")
 		}
 		return &Operand{Kind: "field", Field: f}, nil
+	case hasKey(m, "news"):
+		// {"news": {}} is 1 while the symbol's newest news item is being
+		// evaluated and 0 otherwise, so {"left":{"news":{}},"op":"gt","right":{"value":0}}
+		// fires once per news item.
+		params, ok := m["news"].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf(`news must be an empty object: {"news": {}}`)
+		}
+		if len(params) > 0 {
+			return nil, fmt.Errorf(`news takes no parameters: use {"news": {}}`)
+		}
+		return &Operand{Kind: "news"}, nil
 	default:
 		if len(keys) == 0 {
 			return nil, fmt.Errorf("unknown operand")
@@ -264,6 +276,24 @@ func (n *Node) WalkFields(fn func(string)) {
 	if n.Right != nil && n.Right.Kind == "field" {
 		fn(n.Right.Field)
 	}
+}
+
+// UsesNews reports whether any comparison has a news operand.
+func (n *Node) UsesNews() bool {
+	if n == nil {
+		return false
+	}
+	for _, c := range n.All {
+		if c.UsesNews() {
+			return true
+		}
+	}
+	for _, c := range n.Any {
+		if c.UsesNews() {
+			return true
+		}
+	}
+	return (n.Left != nil && n.Left.Kind == "news") || (n.Right != nil && n.Right.Kind == "news")
 }
 
 // IsDaily reports whether the rule only uses 1day indicators (or price/fields).

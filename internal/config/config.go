@@ -20,6 +20,7 @@ type Config struct {
 	CreditBudget     int
 	WSReconnectDelay time.Duration
 	ShutdownTimeout  time.Duration
+	NewsPollInterval time.Duration
 }
 
 // LoadDotEnv loads KEY=VALUE pairs from path into the process env if not already set.
@@ -71,6 +72,7 @@ func Load() Config {
 		CreditBudget:     envInt("CREDIT_BUDGET", 610),
 		WSReconnectDelay: envDuration("WS_RECONNECT_DELAY", 2*time.Second),
 		ShutdownTimeout:  envDuration("SHUTDOWN_TIMEOUT", 30*time.Second),
+		NewsPollInterval: envDuration("NEWS_POLL_INTERVAL", time.Minute),
 	}
 }
 

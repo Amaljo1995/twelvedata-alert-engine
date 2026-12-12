@@ -20,6 +20,8 @@ type Client struct {
 	credits *CreditLimiter
 	local   *LocalStore
 	log     *slog.Logger
+
+	fundamentals *TTLCache
 }
 
 func NewClient(apiKey string, credits *CreditLimiter, local *LocalStore, log *slog.Logger) *Client {
@@ -30,6 +32,8 @@ func NewClient(apiKey string, credits *CreditLimiter, local *LocalStore, log *sl
 		credits: credits,
 		local:   local,
 		log:     log,
+
+		fundamentals: NewTTLCache(FundamentalsTTL, fundamentalsCacheEntries),
 	}
 }
 
@@ -79,26 +83,6 @@ func (c *Client) IndicatorSeries(ctx context.Context, symbol, name, interval str
 		}
 	}
 	return c.fetchIndicator(ctx, symbol, name, interval, timePeriod, outputSize)
-}
-
-func (c *Client) Fundamentals(ctx context.Context, endpoint, symbol string) (any, error) {
-	// Local earnings for public evals.
-	if c.local != nil && endpoint == "earnings" {
-		if v, ok := c.local.Earnings[symbol]; ok {
-			return v, nil
-		}
-		return nil, nil
-	}
-	if c.apiKey == "" {
-		return nil, fmt.Errorf("TWELVEDATA_API_KEY not set")
-	}
-	c.credits.Take(1)
-	u, _ := url.Parse(c.baseURL + "/" + endpoint)
-	q := u.Query()
-	q.Set("symbol", symbol)
-	q.Set("apikey", c.apiKey)
-	u.RawQuery = q.Encode()
-	return c.getJSON(ctx, u.String())
 }
 
 // TimeSeries fetches closed candles for an interval (uses credits).

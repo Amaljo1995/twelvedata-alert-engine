@@ -15,6 +15,7 @@ import (
 	"github.com/amal-jose/hackathon-alert-engine/app/eval"
 	"github.com/amal-jose/hackathon-alert-engine/app/feed"
 	"github.com/amal-jose/hackathon-alert-engine/app/market"
+	"github.com/amal-jose/hackathon-alert-engine/app/news"
 	"github.com/amal-jose/hackathon-alert-engine/app/rule"
 	"github.com/amal-jose/hackathon-alert-engine/internal/config"
 	"github.com/amal-jose/hackathon-alert-engine/internal/httpx"
@@ -81,6 +82,14 @@ func serveCmd() *cobra.Command {
 
 			feedWorker := feed.NewWorker(cfg.TwelveDataAPIKey, cfg.FeedURL, ruleRepo, eng, cfg.WSReconnectDelay, log)
 			go feedWorker.Run(ctx)
+
+			if td.HasAPIKey() {
+				newsRepo, err := news.NewRepository(ctx, db)
+				if err != nil {
+					return fmt.Errorf("news repository: %w", err)
+				}
+				go news.NewWorker(ruleRepo, eng, td, newsRepo, cfg.NewsPollInterval, log).Run(ctx)
+			}
 
 			addr := fmt.Sprintf("%s:%s", cfg.HTTPAddr, cfg.Port)
 			srv := httpx.NewServer(addr, router, log)
