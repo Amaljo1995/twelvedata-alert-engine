@@ -119,12 +119,25 @@ func (s *Service) evalRuleOnTick(ctx context.Context, r Rule, tick Tick) error {
 		// Snapshot without advancing candles again.
 		indVals = s.book.IndicatorSnapshot(tick.Symbol)
 	}
+	fields := map[string]float64{}
+	hasField := map[string]bool{}
+	node.WalkFields(func(path string) {
+		if s.market == nil {
+			return
+		}
+		v, ok, err := s.market.FundamentalField(ctx, tick.Symbol, path)
+		if err != nil {
+			s.log.Warn("fundamentals fetch failed", "symbol", tick.Symbol, "field", path, "err", err)
+		}
+		fields[path] = v
+		hasField[path] = ok
+	})
 	snap := condition.Snapshot{
 		Symbol:     tick.Symbol,
 		Price:      tick.Price,
 		Indicators: indVals,
-		Fields:     map[string]float64{},
-		HasField:   map[string]bool{},
+		Fields:     fields,
+		HasField:   hasField,
 	}
 	st, err := s.loadState(ctx, r.RuleID, tick.Symbol)
 	if err != nil {
@@ -306,7 +319,12 @@ func (s *Service) backtestSymbol(ctx context.Context, r Rule, node *condition.No
 			warmSnap.Indicators[key] = v
 		}
 	}
-	_, _ = condition.Evaluate(node, warmSnap, st)
+	// Seed cross prev AND Fired from the bar before the window so level ops
+	// already true on warm day don't emit a spurious alert on day 0.
+	warmRes, _ := condition.Evaluate(node, warmSnap, st)
+	if warmRes.True {
+		st.Fired = true
+	}
 
 	for i := startIdx; i < len(series); i++ {
 		row := series[i]

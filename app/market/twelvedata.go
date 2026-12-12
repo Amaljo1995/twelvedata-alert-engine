@@ -170,6 +170,10 @@ func (c *Client) getJSON(ctx context.Context, rawURL string) (any, error) {
 }
 
 func (c *Client) waitNextMinute() {
+	c.waitNextMinuteContext(context.Background())
+}
+
+func (c *Client) waitNextMinuteContext(ctx context.Context) {
 	// Align to the limiter's window (UTC minute in production; shorter in tests).
 	period := time.Minute
 	if c.credits != nil {
@@ -182,7 +186,12 @@ func (c *Client) waitNextMinute() {
 		wait = 50 * time.Millisecond
 	}
 	c.log.Warn("credit budget exhausted, waiting for next window", "wait", wait.String(), "period", period.String())
-	time.Sleep(wait)
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
 }
 
 func is429(raw any) bool {
@@ -213,6 +222,32 @@ func containsCredit(msg string) bool {
 	return strings.Contains(l, "api credits") || strings.Contains(l, "run out of") || strings.Contains(l, "429")
 }
 
+// seriesRowValue picks a stable numeric field from a TD series/indicator row.
+// Preference order avoids map-iteration nondeterminism for multi-key rows
+// (bbands upper/middle/lower, macd/macd_signal/macd_hist).
+func seriesRowValue(row map[string]any) (float64, error) {
+	for _, key := range []string{
+		"close", "sma", "ema", "rsi", "roc",
+		"macd", "middle_band", "upper_band", "lower_band",
+		"macd_signal", "macd_hist",
+	} {
+		if v, ok := row[key]; ok {
+			if f, err := toFloat(v); err == nil {
+				return f, nil
+			}
+		}
+	}
+	for k, v := range row {
+		if k == "datetime" {
+			continue
+		}
+		if f, err := toFloat(v); err == nil {
+			return f, nil
+		}
+	}
+	return 0, fmt.Errorf("no numeric field")
+}
+
 func parseSeries(raw any) ([]TimeSeriesValue, error) {
 	m, ok := raw.(map[string]any)
 	if !ok {
@@ -232,22 +267,7 @@ func parseSeries(raw any) ([]TimeSeriesValue, error) {
 			continue
 		}
 		dt := fmt.Sprint(row["datetime"])
-		// indicator responses use the indicator name as the value key
-		var close float64
-		var err error
-		if v, ok := row["close"]; ok {
-			close, err = toFloat(v)
-		} else {
-			for k, v := range row {
-				if k == "datetime" {
-					continue
-				}
-				close, err = toFloat(v)
-				if err == nil {
-					break
-				}
-			}
-		}
+		close, err := seriesRowValue(row)
 		if err != nil {
 			continue
 		}
