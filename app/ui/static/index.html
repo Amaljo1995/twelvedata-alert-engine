@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Alert Engine</title>
+  <title>Alert Engine · Trader Desk</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #0b1220; --panel: #121a2b; --line: #243049; --text: #e8eef9;
       --muted: #93a0b8; --accent: #3ecf8e; --danger: #ef5b5b; --chip: #1c2a22;
+      --warn: #e8b44a;
     }
     * { box-sizing: border-box; }
     body {
@@ -20,92 +21,150 @@
         var(--bg);
       min-height: 100vh;
     }
-    header { max-width: 1100px; margin: 0 auto; padding: 28px 24px 8px; }
-    header h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
-    header p { color: var(--muted); margin: 8px 0 0; }
+    .status-strip {
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--panel) 88%, #000);
+      font-size: 12px;
+    }
+    .status-inner {
+      max-width: 1100px; margin: 0 auto; padding: 8px 24px;
+      display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; justify-content: space-between;
+    }
+    .status-left { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 6px; }
+    .dot.ok { background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 60%, transparent); }
+    .dot.bad { background: var(--danger); }
+    .dot.wait { background: var(--warn); }
+    .status-strip a { color: var(--accent); text-decoration: none; }
+    .status-strip a:hover { text-decoration: underline; }
+    header { max-width: 1100px; margin: 0 auto; padding: 22px 24px 4px; }
+    header h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; font-weight: 600; }
+    header .lede { color: var(--muted); margin: 6px 0 0; max-width: 52rem; line-height: 1.45; font-size: 14px; }
+  .refresh-meta { color: var(--muted); font-size: 12px; font-family: "IBM Plex Mono", monospace; margin-top: 6px; }
     main {
-      max-width: 1100px; margin: 0 auto; padding: 16px 24px 48px;
-      display: grid; gap: 16px; grid-template-columns: 1.1fr 0.9fr;
+      max-width: 1100px; margin: 0 auto; padding: 12px 24px 48px;
+      display: grid; gap: 16px; grid-template-columns: 1.05fr 0.95fr;
     }
     @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
     section {
       background: color-mix(in srgb, var(--panel) 92%, transparent);
-      border: 1px solid var(--line); border-radius: 14px; padding: 16px;
+      border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px;
     }
-    h2 { margin: 0 0 12px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+    .section-head {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px;
+    }
+    h2 { margin: 0; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+    .section-count { font-size: 12px; color: var(--muted); font-family: "IBM Plex Mono", monospace; }
     label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
     input, select, textarea {
       width: 100%; background: #0a101c; border: 1px solid var(--line); color: var(--text);
       border-radius: 8px; padding: 10px 12px; font: inherit;
     }
-    textarea { min-height: 130px; font-family: "IBM Plex Mono", monospace; font-size: 12px; }
+    textarea { min-height: 120px; font-family: "IBM Plex Mono", monospace; font-size: 12px; }
     button {
       margin-top: 12px; background: var(--accent); color: #062016; border: 0; border-radius: 8px;
-      padding: 10px 14px; font-weight: 600; cursor: pointer;
+      padding: 10px 14px; font-weight: 600; cursor: pointer; font-size: 13px;
     }
     button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+    button.secondary.danger { border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); color: #f5b0b0; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .chip {
       border: 1px solid var(--line); background: var(--chip); color: var(--accent);
-      border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+      border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer;
     }
-    .list { display: grid; gap: 8px; max-height: 440px; overflow: auto; }
-    .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #0d1524; }
-    .card strong { display: block; margin-bottom: 4px; }
+    .chip:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+    .list { display: grid; gap: 8px; max-height: 420px; overflow: auto; }
+    .list.wide { max-height: 480px; }
+    .card { border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; background: #0d1524; }
+    .card strong { display: block; margin-bottom: 4px; font-size: 14px; }
+    .card .cond {
+      margin: 6px 0 8px; font-size: 12px; color: #c5d0e6; line-height: 1.35;
+      font-family: "IBM Plex Mono", monospace;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
     .meta { color: var(--muted); font-size: 12px; font-family: "IBM Plex Mono", monospace; }
     .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--chip); color: var(--accent); font-size: 11px; margin-right: 6px; }
+    .pill.muted { background: #1a2235; color: var(--muted); }
+    .empty {
+      text-align: center; padding: 28px 16px; border: 1px dashed var(--line); border-radius: 10px;
+      color: var(--muted); font-size: 13px; line-height: 1.5;
+    }
+    .empty strong { display: block; color: var(--text); margin-bottom: 6px; font-size: 14px; }
     .err { color: var(--danger); font-size: 13px; margin-top: 8px; min-height: 1.2em; }
     .ok { color: var(--accent); font-size: 13px; margin-top: 8px; min-height: 1.2em; }
+    .card-actions { margin-top: 8px; }
+    .card-actions button { margin-top: 0; padding: 6px 10px; font-size: 12px; }
   </style>
 </head>
 <body>
+  <div class="status-strip">
+    <div class="status-inner">
+      <div class="status-left">
+        <span id="healthPill"><span class="dot wait" id="healthDot"></span><span id="healthText">Checking health…</span></span>
+        <span class="meta" id="userPill"></span>
+      </div>
+      <div class="meta">
+        <a href="/openapi.yaml" target="_blank" rel="noopener">OpenAPI spec</a>
+        · live stream + EVAL ticks
+      </div>
+    </div>
+  </div>
   <header>
-    <h1>Alert Engine</h1>
-    <p>Create a rule in seconds, see what’s active, watch what fired — same pipeline as the API.</p>
+    <h1>Trader desk</h1>
+    <p class="lede">Set price and indicator alerts, watch active rules, and see what fired — same pipeline as production API.</p>
+    <div class="refresh-meta" id="lastRefresh">Last refresh: —</div>
   </header>
   <main>
     <section>
-      <h2>Create rule</h2>
-      <label>User ID</label>
-      <input id="userId" value="trader-1" />
-      <label>Quick templates</label>
+      <div class="section-head"><h2>New alert rule</h2></div>
+      <label for="userId">User ID</label>
+      <input id="userId" value="trader-1" autocomplete="username" />
+      <label>Quick presets</label>
       <div class="chips">
         <button type="button" class="chip" data-tpl="btc">BTC &gt; 0</button>
         <button type="button" class="chip" data-tpl="eur">EUR/USD crosses 1.085</button>
         <button type="button" class="chip" data-tpl="rsi">RSI(1day) &lt; 30</button>
         <button type="button" class="chip" data-tpl="any">any: price or RSI</button>
       </div>
-      <label>Name</label>
+      <label for="name">Rule name</label>
       <input id="name" value="BTC above zero" />
-      <label>Symbols (comma-separated)</label>
+      <label for="symbols">Symbols (comma-separated)</label>
       <input id="symbols" value="BTC/USD" />
-      <label>Condition JSON</label>
-      <textarea id="condition">{
+      <label for="condition">Condition JSON</label>
+      <textarea id="condition" spellcheck="false">{
   "left": {"price": {}},
   "op": "gt",
   "right": {"value": 0}
 }</textarea>
       <div class="row">
-        <button id="createBtn">Create rule</button>
-        <button class="secondary" id="refreshBtn">Refresh</button>
+        <button id="createBtn" type="button">Create rule</button>
+        <button class="secondary" id="refreshBtn" type="button">Refresh now</button>
       </div>
       <div class="err" id="err"></div>
       <div class="ok" id="ok"></div>
     </section>
     <section>
-      <h2>Active rules</h2>
+      <div class="section-head">
+        <h2>Active rules</h2>
+        <span class="section-count" id="ruleCount"></span>
+      </div>
       <div class="list" id="rules"></div>
     </section>
     <section style="grid-column: 1 / -1">
-      <h2>Fired alerts <span class="meta" id="alertCount"></span></h2>
-      <div class="list" id="alerts"></div>
+      <div class="section-head">
+        <h2>Recent alerts (24h)</h2>
+        <span class="section-count" id="alertCount"></span>
+      </div>
+      <div class="list wide" id="alerts"></div>
     </section>
   </main>
   <script>
     const $ = (id) => document.getElementById(id);
     const err = (msg) => { $("err").textContent = msg || ""; $("ok").textContent = ""; };
     const ok = (msg) => { $("ok").textContent = msg || ""; $("err").textContent = ""; };
+
     const TPL = {
       btc: { name: "BTC above zero", symbols: "BTC/USD", condition: { left: { price: {} }, op: "gt", right: { value: 0 } } },
       eur: { name: "EUR/USD crosses above 1.085", symbols: "EUR/USD", condition: { left: { price: {} }, op: "crosses_above", right: { value: 1.085 } } },
@@ -115,57 +174,167 @@
         { left: { indicator: { name: "rsi", interval: "1day", time_period: 14 } }, op: "lt", right: { value: 30 } }
       ] } }
     };
+
     document.querySelectorAll("[data-tpl]").forEach(btn => {
       btn.onclick = () => {
         const t = TPL[btn.dataset.tpl];
         $("name").value = t.name;
         $("symbols").value = t.symbols;
         $("condition").value = JSON.stringify(t.condition, null, 2);
+        ok("Preset loaded — review and create.");
       };
     });
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function relativeTime(iso) {
+      if (!iso) return "—";
+      const t = Date.parse(iso);
+      if (Number.isNaN(t)) return iso;
+      const sec = Math.round((Date.now() - t) / 1000);
+      if (sec < 0) return "just now";
+      if (sec < 45) return "just now";
+      if (sec < 90) return "1 min ago";
+      if (sec < 3600) return Math.floor(sec / 60) + " min ago";
+      if (sec < 86400) return Math.floor(sec / 3600) + " h ago";
+      return Math.floor(sec / 86400) + " d ago";
+    }
+
+    function summarizeOperand(op) {
+      if (!op || typeof op !== "object") return "?";
+      if ("value" in op) return String(op.value);
+      if ("price" in op) return "price";
+      if ("field" in op) {
+        const f = String(op.field);
+        return f.length > 28 ? f.slice(0, 25) + "…" : f;
+      }
+      if (op.indicator) {
+        const i = op.indicator;
+        return (i.name || "ind") + "(" + (i.interval || "?") + (i.time_period ? ", " + i.time_period : "") + ")";
+      }
+      const k = Object.keys(op)[0];
+      return k || "?";
+    }
+
+    function summarizeCondition(c, depth) {
+      if (!c || typeof c !== "object") return "—";
+      depth = depth || 0;
+      if (Array.isArray(c.all) && c.all.length) {
+        const inner = c.all.map(x => summarizeCondition(x, depth + 1)).join(" AND ");
+        return depth ? "(" + inner + ")" : inner;
+      }
+      if (Array.isArray(c.any) && c.any.length) {
+        const inner = c.any.map(x => summarizeCondition(x, depth + 1)).join(" OR ");
+        return depth ? "(" + inner + ")" : inner;
+      }
+      const op = c.op || "?";
+      const left = summarizeOperand(c.left);
+      const right = summarizeOperand(c.right);
+      const opLabel = { gt: ">", gte: "≥", lt: "<", lte: "≤", crosses_above: "crosses above", crosses_below: "crosses below" }[op] || op;
+      return left + " " + opLabel + " " + right;
+    }
+
+    function truncate(s, n) {
+      if (!s || s.length <= n) return s;
+      return s.slice(0, n - 1) + "…";
+    }
+
     async function api(path, opts) {
       const res = await fetch(path, opts);
       const text = await res.text();
       let body = null;
       try { body = text ? JSON.parse(text) : null; } catch { body = text; }
-      if (!res.ok) throw new Error((body && body.error) || res.statusText);
+      if (!res.ok) throw new Error((body && body.error) || res.statusText || ("HTTP " + res.status));
       return body;
     }
+
+    async function pollHealth() {
+      const dot = $("healthDot");
+      const text = $("healthText");
+      try {
+        const h = await api("/healthz");
+        dot.className = "dot ok";
+        text.textContent = (h && h.status === "ok") ? "Engine healthy" : "Engine up";
+      } catch {
+        dot.className = "dot bad";
+        text.textContent = "Health check failed";
+      }
+    }
+
+    let refreshing = false;
     async function refresh() {
+      if (refreshing) return;
+      refreshing = true;
+      $("refreshBtn").disabled = true;
       err("");
-      const user = $("userId").value.trim();
-      const rules = await api(`/users/${encodeURIComponent(user)}/rules`);
-      $("rules").innerHTML = (rules.rules || []).map(r => `
+      try {
+        const user = $("userId").value.trim();
+        $("userPill").textContent = user ? "User · " + user : "";
+        const rules = await api(`/users/${encodeURIComponent(user)}/rules`);
+        const ruleList = rules.rules || [];
+        $("ruleCount").textContent = "(" + ruleList.length + ")";
+        $("rules").innerHTML = ruleList.length ? ruleList.map(r => {
+          let cond = {};
+          try { cond = typeof r.condition === "string" ? JSON.parse(r.condition) : (r.condition || {}); } catch { cond = {}; }
+          const summary = truncate(summarizeCondition(cond), 72);
+          const syms = (r.symbols || []).join(", ") || "—";
+          return `
         <div class="card">
-          <strong>${escapeHtml(r.name)}</strong>
+          <strong>${escapeHtml(r.name || r.rule_id)}</strong>
+          <div class="cond" title="${escapeHtml(summary)}">${escapeHtml(summary)}</div>
+          <div class="meta"><span class="pill muted">${escapeHtml(syms)}</span></div>
           <div class="meta">${escapeHtml(r.rule_id)}</div>
-          <div class="meta">${escapeHtml((r.symbols || []).join(", "))}</div>
-          <button class="secondary" data-del="${escapeHtml(r.rule_id)}">Delete</button>
-        </div>`).join("") || '<div class="meta">No rules yet — create one on the left.</div>';
-      $("rules").querySelectorAll("[data-del]").forEach(btn => {
-        btn.onclick = async () => {
-          await api(`/users/${encodeURIComponent(user)}/rules/${btn.dataset.del}`, { method: "DELETE" });
-          ok("Rule deleted");
-          refresh();
-        };
-      });
-      const since = new Date(Date.now() - 24*3600*1000).toISOString();
-      const alerts = await api(`/users/${encodeURIComponent(user)}/alerts?since=${encodeURIComponent(since)}`);
-      const list = alerts.alerts || [];
-      $("alertCount").textContent = `(${list.length})`;
-      $("alerts").innerHTML = list.slice().reverse().map(a => `
+          <div class="card-actions">
+            <button class="secondary danger" type="button" data-del="${escapeHtml(r.rule_id)}">Delete</button>
+          </div>
+        </div>`;
+        }).join("") : `
+        <div class="empty">
+          <strong>No active rules</strong>
+          Pick a preset or write a condition, then create a rule.<br/>
+          Stream symbols need a live feed; EVAL:* symbols accept injected ticks.
+        </div>`;
+
+        $("rules").querySelectorAll("[data-del]").forEach(btn => {
+          btn.onclick = async () => {
+            try {
+              await api(`/users/${encodeURIComponent(user)}/rules/${btn.dataset.del}`, { method: "DELETE" });
+              ok("Rule removed");
+              await refresh();
+            } catch (e) { err(e.message); }
+          };
+        });
+
+        const since = new Date(Date.now() - 24*3600*1000).toISOString();
+        const alerts = await api(`/users/${encodeURIComponent(user)}/alerts?since=${encodeURIComponent(since)}`);
+        const list = alerts.alerts || [];
+        $("alertCount").textContent = "(" + list.length + ")";
+        $("alerts").innerHTML = list.length ? list.slice().reverse().map(a => `
         <div class="card">
           <span class="pill">${escapeHtml(a.symbol)}</span>
           <strong>${escapeHtml(a.rule_id)}</strong>
-          <div class="meta">triggered ${escapeHtml(a.triggered_at)} · detected ${escapeHtml(a.detected_at)}</div>
-        </div>`).join("") || '<div class="meta">No alerts yet. Stream rules fire when the market moves.</div>';
+          <div class="meta">Triggered ${escapeHtml(relativeTime(a.triggered_at))} <span class="pill muted">${escapeHtml(a.triggered_at || "")}</span></div>
+          <div class="meta">Detected ${escapeHtml(relativeTime(a.detected_at))}</div>
+        </div>`).join("") : `
+        <div class="empty">
+          <strong>No alerts in the last 24 hours</strong>
+          When a rule fires you'll see symbol, rule id, and tick time here.<br/>
+          Tip: test quickly with <code style="font-family:IBM Plex Mono,monospace">EVAL:…</code> symbols and the eval ticks API.
+        </div>`;
+
+        $("lastRefresh").textContent = "Last refresh: " + new Date().toLocaleTimeString();
+      } finally {
+        refreshing = false;
+        $("refreshBtn").disabled = false;
+      }
     }
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    }
+
     $("createBtn").onclick = async () => {
       try {
         const user = $("userId").value.trim();
+        if (!user) { err("User ID is required"); return; }
         const condition = JSON.parse($("condition").value);
         const body = await api(`/users/${encodeURIComponent(user)}/rules`, {
           method: "POST",
@@ -176,13 +345,18 @@
             condition
           })
         });
-        ok(`Created ${body.rule_id}`);
+        ok("Rule created · " + body.rule_id);
         await refresh();
-      } catch (e) { err(e.message); }
+      } catch (e) { err(e.message || String(e)); }
     };
+
     $("refreshBtn").onclick = () => refresh().catch(e => err(e.message));
+    $("userId").addEventListener("change", () => refresh().catch(() => {}));
+
+    pollHealth();
     refresh().catch(e => err(e.message));
     setInterval(() => refresh().catch(() => {}), 4000);
+    setInterval(() => pollHealth(), 15000);
   </script>
 </body>
 </html>
