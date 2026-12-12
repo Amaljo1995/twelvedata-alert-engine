@@ -92,6 +92,15 @@ func (c *Client) TimeSeries(ctx context.Context, symbol, interval string, output
 	return c.fetchTimeSeries(ctx, symbol, interval, outputSize)
 }
 
+// FreshTimeSeries bypasses the series cache: stream warm-up and candle reconcile
+// need the API's current view of recent bars, not a copy fetched before the close.
+func (c *Client) FreshTimeSeries(ctx context.Context, symbol, interval string, outputSize int) ([]TimeSeriesValue, error) {
+	if c.apiKey == "" {
+		return nil, fmt.Errorf("TWELVEDATA_API_KEY not set")
+	}
+	return c.upstreamTimeSeries(ctx, symbol, interval, outputSize)
+}
+
 func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string, outputSize int) ([]TimeSeriesValue, error) {
 	for {
 		if err := c.credits.TakeContext(ctx, 1); err != nil {
@@ -103,6 +112,10 @@ func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string
 		q.Set("interval", interval)
 		q.Set("outputsize", strconv.Itoa(outputSize))
 		q.Set("order", "ASC")
+		if _, intraday := intradayDuration(interval); intraday {
+			// Stream candles are bucketed in UTC; exchange-local datetimes would misalign.
+			q.Set("timezone", "UTC")
+		}
 		q.Set("apikey", c.apiKey)
 		u.RawQuery = q.Encode()
 		raw, err := c.getJSON(ctx, u.String())

@@ -88,9 +88,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 					"total":            cs.Total,
 					"window_start":     cs.WindowStart.UTC().Format(time.RFC3339),
 				},
-				"operators":    condition.KnownOperators(),
-				"operands":     condition.KnownOperands(),
-				"data_sources": market.KnownDataSources(),
+				"stream_reconcile": eng.Book().ReconcileStats(),
+				"operators":        condition.KnownOperators(),
+				"operands":         condition.KnownOperands(),
+				"data_sources":     market.KnownDataSources(),
 			}
 		},
 		Log: log,
