@@ -60,6 +60,8 @@ type indicatorSpec struct {
 	name     string
 	interval string
 	period   int
+	output   string
+	params   map[string]float64
 }
 
 type indicatorSlot struct {
@@ -103,7 +105,7 @@ func (b *StreamBook) EnsureIndicators(symbol string, inds []*condition.Indicator
 		if _, ok := st.specs[key]; ok {
 			continue
 		}
-		st.specs[key] = indicatorSpec{name: name, interval: ind.Interval, period: ind.TimePeriod}
+		st.specs[key] = indicatorSpec{name: name, interval: ind.Interval, period: ind.TimePeriod, output: ind.Output, params: ind.Params}
 		if _, ok := st.builders[ind.Interval]; !ok {
 			st.builders[ind.Interval] = NewCandleBuilder(ind.Interval)
 		}
@@ -395,18 +397,38 @@ func computeIndicator(spec indicatorSpec, hist []bar) (float64, bool) {
 		}
 		return v, ind.ready && !math.IsNaN(v)
 	case "macd":
-		ind := NewMACD(12, 26, 9)
+		ind := NewMACD(int(spec.params["fast_period"]), int(spec.params["slow_period"]), int(spec.params["signal_period"]))
 		for _, h := range hist {
-			v, _, _ = ind.Update(h.close)
+			line, signal, histo := ind.Update(h.close)
+			switch spec.output {
+			case "macd_signal":
+				v = signal
+			case "macd_hist":
+				v = histo
+			default:
+				v = line
+			}
 		}
 		return v, ind.ready && !math.IsNaN(v)
 	case "bbands":
 		if p == 0 {
 			p = 20
 		}
-		ind := NewBBands(p, 2)
+		sd := spec.params["sd"]
+		if sd == 0 {
+			sd = 2
+		}
+		ind := NewBBands(p, sd)
 		for _, h := range hist {
-			v, _, _ = ind.Update(h.close)
+			mid, upper, lower := ind.Update(h.close)
+			switch spec.output {
+			case "middle_band":
+				v = mid
+			case "lower_band":
+				v = lower
+			default:
+				v = upper
+			}
 		}
 		return v, ind.ready && !math.IsNaN(v)
 	}

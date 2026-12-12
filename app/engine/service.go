@@ -51,6 +51,7 @@ type Service struct {
 	subCh chan struct{}
 
 	evalLocks sync.Map // EVAL symbol -> *sync.Mutex
+	now       func() time.Time
 }
 
 func NewService(
@@ -315,6 +316,7 @@ func (s *Service) backtestSymbol(ctx context.Context, r Rule, node *condition.No
 	if err != nil {
 		return nil, err
 	}
+	series = closedDailyBars(series, s.clock())
 	if len(series) == 0 {
 		return nil, nil
 	}
@@ -338,7 +340,7 @@ func (s *Service) backtestSymbol(ctx context.Context, r Rule, node *condition.No
 	})
 	indSeries := map[string]map[string]float64{}
 	for _, req := range reqs {
-		vals, err := s.market.IndicatorSeries(ctx, symbol, req.ind.Name, req.ind.Interval, req.ind.TimePeriod, days+40)
+		vals, err := s.market.IndicatorSeriesFor(ctx, symbol, req.ind, days+40)
 		if err != nil {
 			return nil, err
 		}
@@ -421,6 +423,24 @@ func (s *Service) backtestSymbol(ctx context.Context, r Rule, node *condition.No
 		}
 	}
 	return out, nil
+}
+
+func (s *Service) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// closedDailyBars drops today's (UTC) still-open daily candle and anything
+// later: only closed candles count in a backtest.
+func closedDailyBars(series []market.TimeSeriesValue, now time.Time) []market.TimeSeriesValue {
+	today := now.UTC().Format("2006-01-02")
+	end := len(series)
+	for end > 0 && normalizeDate(series[end-1].Datetime) >= today {
+		end--
+	}
+	return series[:end]
 }
 
 func normalizeDate(s string) string {

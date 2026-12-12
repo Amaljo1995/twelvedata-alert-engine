@@ -3,6 +3,7 @@ package market
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -248,6 +249,16 @@ func (c *Client) fetchIndicator(ctx context.Context, symbol, name, interval stri
 	base := name + "|" + symbol + "|" + interval + "|" + strconv.Itoa(timePeriod)
 	return c.series.Get(ctx, base, interval, outputSize, func(ctx context.Context, size int) ([]TimeSeriesValue, error) {
 		return c.upstreamIndicator(ctx, symbol, name, interval, timePeriod, size)
+	})
+}
+
+func (c *Client) fetchIndicatorOpts(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int, params url.Values, output string) ([]TimeSeriesValue, error) {
+	if c.apiKey == "" {
+		return nil, fmt.Errorf("no local indicator data for %s %s and TWELVEDATA_API_KEY not set", symbol, name)
+	}
+	base := name + "|" + symbol + "|" + interval + "|" + strconv.Itoa(timePeriod) + "|" + params.Encode() + "|" + output
+	return c.series.Get(ctx, base, interval, outputSize, func(ctx context.Context, size int) ([]TimeSeriesValue, error) {
+		return c.upstreamIndicatorOpts(ctx, symbol, name, interval, timePeriod, size, params, output)
 	})
 }
 

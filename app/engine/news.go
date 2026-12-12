@@ -150,7 +150,7 @@ func (s *Service) dailySnapshot(ctx context.Context, node *condition.Node, symbo
 		if _, done := snap.Indicators[key]; done {
 			return
 		}
-		vals, err := s.market.IndicatorSeries(ctx, symbol, ind.Name, ind.Interval, ind.TimePeriod, 1)
+		vals, err := s.market.IndicatorSeriesFor(ctx, symbol, ind, 1)
 		if err == nil && len(vals) > 0 {
 			snap.Indicators[key] = vals[len(vals)-1].Close
 		}

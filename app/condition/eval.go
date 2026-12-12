@@ -18,7 +18,16 @@ type Snapshot struct {
 }
 
 func IndicatorKey(ind *Indicator) string {
-	return fmt.Sprintf("%s|%s|%d", ind.Name, ind.Interval, ind.TimePeriod)
+	key := fmt.Sprintf("%s|%s|%d", ind.Name, ind.Interval, ind.TimePeriod)
+	if ind.Output != "" {
+		key += "|" + ind.Output
+	}
+	for _, k := range indicatorParams[ind.Name] {
+		if v, ok := ind.Params[k]; ok {
+			key += fmt.Sprintf("|%s=%g", k, v)
+		}
+	}
+	return key
 }
 
 // State tracks previous comparison outcomes for edge triggers and re-arm.

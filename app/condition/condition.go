@@ -35,8 +35,25 @@ type Indicator struct {
 	Name       string
 	Interval   string
 	TimePeriod int
+	// Output picks one line of a multi-line indicator (macd, bbands); empty for
+	// single-line indicators. Always set to the canonical line after parsing.
+	Output string
+	// Params are numeric indicator parameters other than time_period
+	// (macd fast/slow/signal_period, bbands sd), forwarded to Twelve Data.
+	Params map[string]float64
 	// Extra params forwarded to Twelve Data indicator endpoints (e.g. sd for bbands).
 	Extra map[string]any
+}
+
+// IndicatorOutputs lists the lines of multi-line indicators; the first is the default.
+var IndicatorOutputs = map[string][]string{
+	"macd":   {"macd", "macd_signal", "macd_hist"},
+	"bbands": {"upper_band", "middle_band", "lower_band"},
+}
+
+var indicatorParams = map[string][]string{
+	"macd":   {"fast_period", "slow_period", "signal_period"},
+	"bbands": {"sd"},
 }
 
 // ParseCondition validates and parses a rule condition.
@@ -224,14 +241,60 @@ func parseIndicator(m map[string]any) (*Indicator, error) {
 			return nil, fmt.Errorf("indicator.sd out of range")
 		}
 	}
+	output, err := parseIndicatorOutput(nameLower, m["output"])
+	if err != nil {
+		return nil, err
+	}
+	params := map[string]float64{}
+	for _, k := range indicatorParams[nameLower] {
+		v, ok := m[k]
+		if !ok {
+			continue
+		}
+		f, err := asFloat(v)
+		if err != nil || f <= 0 || f > 5000 {
+			return nil, fmt.Errorf("indicator.%s must be a positive number", k)
+		}
+		if k != "sd" && f != float64(int(f)) {
+			return nil, fmt.Errorf("indicator.%s must be a positive integer", k)
+		}
+		params[k] = f
+	}
 	extra := map[string]any{}
 	for k, v := range m {
-		if k == "name" || k == "interval" || k == "time_period" {
+		if k == "name" || k == "interval" || k == "time_period" || k == "output" {
 			continue
 		}
 		extra[k] = v
 	}
-	return &Indicator{Name: nameLower, Interval: interval, TimePeriod: tp, Extra: extra}, nil
+	return &Indicator{Name: nameLower, Interval: interval, TimePeriod: tp, Output: output, Params: params, Extra: extra}, nil
+}
+
+func parseIndicatorOutput(name string, raw any) (string, error) {
+	lines := IndicatorOutputs[name]
+	if raw == nil {
+		if len(lines) > 0 {
+			return lines[0], nil
+		}
+		return "", nil
+	}
+	out, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("indicator.output: expected string")
+	}
+	out = strings.ToLower(out)
+	if len(lines) == 0 {
+		if out == name {
+			return "", nil
+		}
+		return "", fmt.Errorf("indicator.output %q is unknown for %s; it has a single line (%s)", out, name, name)
+	}
+	for _, l := range lines {
+		if out == l {
+			return out, nil
+		}
+	}
+	return "", fmt.Errorf("indicator.output %q is unknown for %s; expected one of: %s", out, name, strings.Join(lines, ", "))
 }
 
 func hasKey(m map[string]any, k string) bool {

@@ -24,7 +24,7 @@ func TestParseSeriesPrefersMACDLineOverSignal(t *testing.T) {
 	}
 }
 
-func TestParseSeriesPrefersBBandsMiddle(t *testing.T) {
+func TestParseSeriesBBandsDefaultsToUpper(t *testing.T) {
 	raw := map[string]any{
 		"values": []any{
 			map[string]any{
@@ -39,7 +39,11 @@ func TestParseSeriesPrefersBBandsMiddle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(vals) != 1 || vals[0].Close != 10 {
-		t.Fatalf("want middle_band 10, got %+v", vals)
+	if len(vals) != 1 || vals[0].Close != 12 {
+		t.Fatalf("want upper_band 12 (first line), got %+v", vals)
+	}
+	low, err := parseSeriesOutput(raw, "lower_band")
+	if err != nil || len(low) != 1 || low[0].Close != 8 {
+		t.Fatalf("want lower_band 8, got %+v %v", low, err)
 	}
 }

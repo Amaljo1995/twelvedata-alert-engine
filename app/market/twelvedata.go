@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amal-jose/hackathon-alert-engine/app/condition"
 )
 
 type Client struct {
@@ -62,6 +64,19 @@ func (c *Client) DailySeries(ctx context.Context, symbol string, outputSize int)
 		}
 	}
 	return c.fetchTimeSeries(ctx, symbol, "1day", outputSize)
+}
+
+// IndicatorSeriesFor fetches the indicator's selected output line with its
+// parameters (macd periods, bbands sd) forwarded to Twelve Data.
+func (c *Client) IndicatorSeriesFor(ctx context.Context, symbol string, ind *condition.Indicator, outputSize int) ([]TimeSeriesValue, error) {
+	if ind.Output == "" && len(ind.Params) == 0 {
+		return c.IndicatorSeries(ctx, symbol, ind.Name, ind.Interval, ind.TimePeriod, outputSize)
+	}
+	params := url.Values{}
+	for k, v := range ind.Params {
+		params.Set(k, strconv.FormatFloat(v, 'f', -1, 64))
+	}
+	return c.fetchIndicatorOpts(ctx, symbol, ind.Name, ind.Interval, ind.TimePeriod, outputSize, params, ind.Output)
 }
 
 func (c *Client) IndicatorSeries(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int) ([]TimeSeriesValue, error) {
@@ -135,6 +150,10 @@ func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string
 }
 
 func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int) ([]TimeSeriesValue, error) {
+	return c.upstreamIndicatorOpts(ctx, symbol, name, interval, timePeriod, outputSize, nil, "")
+}
+
+func (c *Client) upstreamIndicatorOpts(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int, params url.Values, output string) ([]TimeSeriesValue, error) {
 	for {
 		if err := c.credits.TakeContext(ctx, 1); err != nil {
 			return nil, err
@@ -145,6 +164,11 @@ func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval s
 		q.Set("interval", interval)
 		if timePeriod > 0 {
 			q.Set("time_period", strconv.Itoa(timePeriod))
+		}
+		for k, vs := range params {
+			for _, v := range vs {
+				q.Set(k, v)
+			}
 		}
 		q.Set("outputsize", strconv.Itoa(outputSize))
 		q.Set("order", "ASC")
@@ -161,7 +185,7 @@ func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval s
 			c.waitNextMinuteContext(ctx)
 			continue
 		}
-		return parseSeries(raw)
+		return parseSeriesOutput(raw, output)
 	}
 }
 
@@ -270,7 +294,7 @@ func containsCredit(msg string) bool {
 func seriesRowValue(row map[string]any) (float64, error) {
 	for _, key := range []string{
 		"close", "sma", "ema", "rsi", "roc",
-		"macd", "middle_band", "upper_band", "lower_band",
+		"macd", "upper_band", "middle_band", "lower_band",
 		"macd_signal", "macd_hist",
 	} {
 		if v, ok := row[key]; ok {
@@ -291,6 +315,11 @@ func seriesRowValue(row map[string]any) (float64, error) {
 }
 
 func parseSeries(raw any) ([]TimeSeriesValue, error) {
+	return parseSeriesOutput(raw, "")
+}
+
+// parseSeriesOutput reads the named column (e.g. macd_signal) when output is set.
+func parseSeriesOutput(raw any, output string) ([]TimeSeriesValue, error) {
 	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("unexpected series response")
@@ -309,7 +338,17 @@ func parseSeries(raw any) ([]TimeSeriesValue, error) {
 			continue
 		}
 		dt := fmt.Sprint(row["datetime"])
-		close, err := seriesRowValue(row)
+		var close float64
+		var err error
+		if output != "" {
+			v, ok := row[output]
+			if !ok {
+				continue
+			}
+			close, err = toFloat(v)
+		} else {
+			close, err = seriesRowValue(row)
+		}
 		if err != nil {
 			continue
 		}
