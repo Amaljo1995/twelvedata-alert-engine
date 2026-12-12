@@ -267,28 +267,13 @@ func (s *Service) backtestSymbol(ctx context.Context, r Rule, node *condition.No
 
 	fields := map[string]float64{}
 	hasField := map[string]bool{}
-	fieldRoots := map[string]any{}
 	node.WalkFields(func(path string) {
-		endpoint := strings.SplitN(path, ".", 2)[0]
-		if _, ok := fieldRoots[endpoint]; !ok {
-			raw, err := s.market.Fundamentals(ctx, endpoint, symbol)
-			if err != nil || raw == nil {
-				fieldRoots[endpoint] = nil
-				return
-			}
-			fieldRoots[endpoint] = map[string]any{endpoint: raw}
+		v, ok, err := s.market.FundamentalField(ctx, symbol, path)
+		if err != nil {
+			s.log.Warn("fundamentals fetch failed", "symbol", symbol, "field", path, "err", err)
 		}
-		root := fieldRoots[endpoint]
-		if root == nil {
-			hasField[path] = false
-			return
-		}
-		if v, ok := market.FieldValue(root, path); ok {
-			fields[path] = v
-			hasField[path] = true
-		} else {
-			hasField[path] = false
-		}
+		fields[path] = v
+		hasField[path] = ok
 	})
 
 	if len(series) < 2 {
