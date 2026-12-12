@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// Fake 429 then success: client must wait for next minute window (injectable
-// short period) instead of spinning retries immediately.
+// Fake 429 then success: client must wait for the next credit window (the
+// production limiter is 610/min UTC; here a 200ms window keeps the test fast)
+// instead of spinning retries immediately.
 func TestUpstreamWaitsOnFake429(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -37,11 +38,17 @@ type StreamBook struct {
 	reconcileSkips  atomic.Int64
 	reconcileErrors atomic.Int64
 	maxDriftMicro   atomic.Int64 // max |stream-api|/api in millionths of a percent
+
+	// Recent reconcile samples for /metrics (and optional debug logs).
+	diagMu  sync.Mutex
+	diag    []ReconcileSample
+	diagDbg bool // STREAM_RECONCILE_DEBUG=1
 }
 
 type bar struct {
-	start time.Time
-	close float64
+	start  time.Time
+	close  float64
+	frozen bool // set once /time_series has overwritten this close
 }
 
 type symbolState struct {
@@ -114,6 +121,8 @@ func NewStreamBook(client *Client, log *slog.Logger) *StreamBook {
 			5 * time.Second, 10 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second,
 		},
 		now: time.Now,
+		diagDbg: strings.EqualFold(os.Getenv("STREAM_RECONCILE_DEBUG"), "1") ||
+			strings.EqualFold(os.Getenv("STREAM_RECONCILE_DEBUG"), "true"),
 	}
 }
 
@@ -218,7 +227,7 @@ func (b *StreamBook) WarmFromAPI(ctx context.Context, symbol string) error {
 		bars := completedBars(rows, interval, now)
 		b.mu.Lock()
 		st.warming = true
-		st.history[interval] = mergeHistory(st.history[interval], bars)
+		st.history[interval] = freezeAPIBars(mergeHistory(st.history[interval], bars), bars)
 		st.warmed[interval] = true
 		b.recomputeLocked(st, interval)
 		st.warming = false
@@ -370,6 +379,9 @@ func (b *StreamBook) correctClosedLocked(st *symbolState, interval string, start
 	hist := st.history[interval]
 	for i := len(hist) - 1; i >= 0; i-- {
 		if hist[i].start.Equal(start) {
+			if hist[i].frozen {
+				return // API close is authoritative after reconcile
+			}
 			hist[i].close = price
 			b.recomputeLocked(st, interval)
 			if st.restored {
@@ -408,13 +420,14 @@ func (b *StreamBook) scheduleReconcile(symbol, interval string, want time.Time, 
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			rows, err := b.client.FreshTimeSeries(ctx, symbol, interval, reconcileBars)
+			rows, err := b.client.FreshTimeSeries(ctx, symbol, interval, reconcileOutputSize(interval))
 			cancel()
 			if err != nil {
 				attempt(i + 1)
 				return
 			}
-			bars := completedBars(rows, interval, b.now().UTC())
+			now := b.now().UTC()
+			bars := completedBars(rows, interval, now)
 			apiClose, found := 0.0, false
 			for _, r := range bars {
 				if r.start.Equal(want) {
@@ -426,25 +439,94 @@ func (b *StreamBook) scheduleReconcile(symbol, interval string, want time.Time, 
 				return
 			}
 			b.reconciles.Add(1)
-			if streamClose != 0 {
-				drift := math.Abs(streamClose-apiClose) / math.Abs(apiClose) * 100
+			drift := 0.0
+			if streamClose != 0 && apiClose != 0 {
+				drift = math.Abs(streamClose-apiClose) / math.Abs(apiClose) * 100
 				b.noteDrift(drift)
-				if drift > 0.01 && b.log != nil {
-					b.log.Info("reconciled candle close", "symbol", symbol, "interval", interval,
-						"stream", streamClose, "api", apiClose, "drift_pct", drift)
-				}
 			}
 			b.mu.Lock()
-			defer b.mu.Unlock()
 			st, ok := b.symbols[symbol]
 			if !ok {
+				b.mu.Unlock()
 				return
 			}
-			st.history[interval] = mergeHistory(st.history[interval], bars)
+			provSnap := b.snapshotLocked(st)
+			histClose := streamClose
+			for _, h := range st.history[interval] {
+				if h.start.Equal(want) {
+					histClose = h.close
+					break
+				}
+			}
+			st.history[interval] = freezeAPIBars(mergeHistory(st.history[interval], bars), bars)
+			// Drop any bar that is still forming at now (guards against a bad append).
+			st.history[interval] = filterCompletedHist(st.history[interval], interval, now)
 			b.recomputeLocked(st, interval)
+			postSnap := b.snapshotLocked(st)
+			b.mu.Unlock()
+
+			sample := ReconcileSample{
+				Symbol:      symbol,
+				Interval:    interval,
+				Bar:         want.UTC().Format(time.RFC3339),
+				StreamClose: streamClose,
+				HistClose:   histClose,
+				APIClose:    apiClose,
+				DriftPct:    drift,
+				Prov:        provSnap,
+				Post:        postSnap,
+				At:          now.Format(time.RFC3339),
+			}
+			b.recordSample(sample)
+			if b.log != nil && (b.diagDbg || drift > 0.01) {
+				b.log.Info("reconciled candle close",
+					"symbol", symbol, "interval", interval, "bar", want,
+					"stream_close", streamClose, "hist_close", histClose, "api_close", apiClose,
+					"drift_pct", drift, "prov", provSnap, "post", postSnap)
+			}
 		})
 	}
 	attempt(0)
+}
+
+func reconcileOutputSize(interval string) int {
+	if d, ok := IntervalDurations[interval]; ok && d >= 5*time.Minute {
+		return warmBars // full refresh so 5min/1h RSI matches /rsi
+	}
+	return reconcileBars
+}
+
+// freezeAPIBars marks every bar present in api as frozen (stream corrections ignored).
+func freezeAPIBars(hist, api []bar) []bar {
+	if len(api) == 0 {
+		return hist
+	}
+	apiSet := make(map[int64]struct{}, len(api))
+	for _, a := range api {
+		apiSet[a.start.Unix()] = struct{}{}
+	}
+	out := make([]bar, len(hist))
+	copy(out, hist)
+	for i := range out {
+		if _, ok := apiSet[out[i].start.Unix()]; ok {
+			out[i].frozen = true
+		}
+	}
+	return out
+}
+
+func filterCompletedHist(hist []bar, interval string, now time.Time) []bar {
+	dur, ok := IntervalDurations[interval]
+	if !ok {
+		dur = time.Minute
+	}
+	out := hist[:0]
+	for _, h := range hist {
+		if !h.start.Add(dur).After(now) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 func (b *StreamBook) creditsAvailable(share float64) bool {
@@ -465,23 +547,53 @@ func (b *StreamBook) noteDrift(pct float64) {
 	}
 }
 
+// ReconcileSample is one closed-bar reconcile for diagnostics (/metrics).
+type ReconcileSample struct {
+	Symbol      string             `json:"symbol"`
+	Interval    string             `json:"interval"`
+	Bar         string             `json:"bar"`
+	StreamClose float64            `json:"stream_close"`
+	HistClose   float64            `json:"hist_close"`
+	APIClose    float64            `json:"api_close"`
+	DriftPct    float64            `json:"drift_pct"`
+	Prov        map[string]float64 `json:"prov_indicators,omitempty"`
+	Post        map[string]float64 `json:"post_indicators,omitempty"`
+	At          string             `json:"at"`
+}
+
+const maxReconcileSamples = 64
+
 // ReconcileStats is exposed on /metrics.
 type ReconcileStats struct {
-	Reconciles     int64   `json:"reconciles"`
-	Skips          int64   `json:"skips"`
-	Errors         int64   `json:"errors"`
-	MaxCloseDriftP float64 `json:"max_stream_vs_api_close_drift_pct"`
+	Reconciles     int64             `json:"reconciles"`
+	Skips          int64             `json:"skips"`
+	Errors         int64             `json:"errors"`
+	MaxCloseDriftP float64           `json:"max_stream_vs_api_close_drift_pct"`
+	Recent         []ReconcileSample `json:"recent,omitempty"`
+}
+
+func (b *StreamBook) recordSample(s ReconcileSample) {
+	b.diagMu.Lock()
+	defer b.diagMu.Unlock()
+	b.diag = append(b.diag, s)
+	if len(b.diag) > maxReconcileSamples {
+		b.diag = b.diag[len(b.diag)-maxReconcileSamples:]
+	}
 }
 
 func (b *StreamBook) ReconcileStats() ReconcileStats {
 	if b == nil {
 		return ReconcileStats{}
 	}
+	b.diagMu.Lock()
+	recent := append([]ReconcileSample(nil), b.diag...)
+	b.diagMu.Unlock()
 	return ReconcileStats{
 		Reconciles:     b.reconciles.Load(),
 		Skips:          b.reconcileSkips.Load(),
 		Errors:         b.reconcileErrors.Load(),
 		MaxCloseDriftP: float64(b.maxDriftMicro.Load()) / 1e6,
+		Recent:         recent,
 	}
 }
 

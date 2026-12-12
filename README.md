@@ -54,7 +54,7 @@ Live demo: https://td-alerts-amaljose.fly.dev/ (OpenAPI: https://td-alerts-amalj
 | 1 Daily data + backtest | **Done** | Public D01–D13 pass |
 | 2 Stream (WebSocket) | **Done** | Public S01–S05 + field/order/isolation pass on live forex/crypto |
 | 3 Restart / durability | **Done** | Live Fly `fly machine restart`: health+rules back in **~3.8 s**; rules persisted; no duplicate alerts; stream re-fired after restart |
-| 4 Stream indicators | **Partial** (1min verified live, 5min not yet) | Candles from ticks; sma/ema/rsi/macd/bbands/roc recomputed from a close history that Twelve Data's own closes overwrite as soon as they are published. Warm-up uses only completed UTC `/time_series` bars and re-runs on every WebSocket (re)connect, which covers cold starts. See [Live indicator accuracy](#live-indicator-accuracy-level-4) |
+| 4 Stream indicators | **Partial → hardening** (1min verified; 5min reconcile frozen to API) | Candles from ticks; after publish, `/time_series` overwrites closes and **freezes** them against later stream corrections. 5min/1h reconciles refresh 300 bars. Live samples on `GET /metrics` → `stream_reconcile.recent`. See [Live indicator accuracy](#live-indicator-accuracy-level-4) |
 | 5 Scale | **Done** | Per-symbol index; EVAL batches commit in **one SQLite WAL transaction** and are serialised per symbol (no duplicate or missed alerts under concurrent POSTs). Live Fly: 500 rules, 10 concurrent `POST /eval/ticks` with 240 ticks total → **0.72 s wall, p50 0.64 s** |
 | 6 Fundamentals | **Done** | Public F01–F03 pass |
 | 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `GET /metrics` → `credits.{used_this_minute,budget,rate_limits_429,wait_events}` |
@@ -85,13 +85,15 @@ percent. The engine therefore treats the API's candles as the source of truth:
 2. **Candle close:** the bar enters the history with its streamed close and indicators are
    recomputed, so rules evaluate immediately with no REST call on the tick path.
 3. **Reconcile:** Twelve Data publishes a 1min bar 10–30 s after it closes (measured live).
-   A background task fetches the last 30 bars 5, 15, 30, 60 and 120 s after the close and stops
-   at the first attempt that contains the bar. The API then becomes authoritative for that
-   whole range, including any earlier bars it revised, and indicators are recomputed. Every
-   tick after that evaluates against values that equal the API's.
-4. Each attempt costs 1 credit (usually 2–3 per close) and bypasses the series cache, because
-   a cached copy would predate the close. An attempt is skipped when the current minute is
-   already above 80% of the 610 budget, so reconcile never makes a backtest wait.
+   A background task fetches recent bars (last **30** for 1min, last **300** for 5min/1h)
+   at 5, 10, 15, 30 and 60 s after the close and stops at the first attempt that contains
+   the bar. Those API closes are merged in and **frozen** so a later WebSocket correction
+   cannot move them. Indicators are recomputed from the API series.
+4. Each attempt costs 1 credit and bypasses the series cache. An attempt is skipped when the
+   current minute is already above 80% of the 610 budget, so reconcile never makes a backtest wait.
+5. **Diagnostics:** `STREAM_RECONCILE_DEBUG=1` logs per closed bar `stream_close`, `api_close`,
+   and indicator snapshots before/after reconcile (never the API key). The same samples are
+   on `GET /metrics` → `stream_reconcile.recent` (ring of 64).
 
 Proof:
 
@@ -109,16 +111,16 @@ Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
 | Interval | Checks | Within 0.5% | Worst error after reconcile | Error at close (stream only) |
 | --- | ---: | ---: | ---: | ---: |
 | 1min | 66 | 63 | 0.00002% on reconciled bars | up to ~40% (MACD/ROC on EUR/USD) |
-| 5min | 12 | 1 | 2–4% RSI, more on MACD/ROC | — |
+| 5min | 12 | 1 | 2–4% RSI (pre-freeze) | — |
 
 - **1min:** every reconciled bar matched the API to 0.00002%. The three misses were one
   EUR/USD bar that the API had not yet published 40 s after the close (still provisional).
-- **5min: not done.** Warm-up and reconcile alone reproduce the API's 5min RSI exactly
-  (offline check, 300 bars plus a 30-bar merge: 56.96609 vs 56.96609). In the live run, though,
-  the value drifts 2–4% after the close, and the cause is not found yet. Treat stream
-  indicators on 5min and 1h as approximate.
+- **5min:** provisional values often already matched `/rsi`, then drifted after reconcile when
+  a later stream correction moved the close (~0.05% close → ~2–4% RSI). Fix: freeze
+  API-reconciled bars; 5min/1h fetch 300 bars; regression in `reconcile_freeze_test.go`.
+  Re-check live via `stream_reconcile.recent` after deploy.
 
-`GET /metrics` → `stream_reconcile.{reconciles,skips,errors,max_stream_vs_api_close_drift_pct}`.
+`GET /metrics` → `stream_reconcile.{reconciles,skips,errors,max_stream_vs_api_close_drift_pct,recent}`.
 
 ### Rule semantics
 
@@ -155,6 +157,9 @@ Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
 - The HTTP server sets read, read-header and idle timeouts plus `MaxHeaderBytes`. There is
   deliberately no write timeout, because a backtest can wait for the next credit window.
 - 429 waits honour the request context. `golangci-lint` v2 is clean, including gosec and noctx.
+- Per-IP rate limit: 50 req/s with burst 200 (`/healthz` and `/metrics` exempt), well above
+  the public eval suite.
+- Container runs as distroless `nonroot` (uid 65532); SQLite lives on the Fly volume at `/data`.
 
 ### UI (level 9)
 

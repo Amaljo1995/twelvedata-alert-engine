@@ -35,6 +35,7 @@ func NewRouter(deps Deps) *gin.Engine {
 	}))
 	r.Use(requestLog(deps.Log))
 	r.Use(httpx.LimitBody(deps.Log))
+	r.Use(httpx.DefaultAPILimit())
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})

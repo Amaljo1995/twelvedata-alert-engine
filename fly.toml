@@ -16,6 +16,8 @@ kill_timeout = "30s"
   DATABASE_PATH = "/data/engine.db"
   LOG_LEVEL = "info"
   CREDIT_BUDGET = "610"
+  # Temporary: per-bar stream/api close + indicator snapshots on /metrics and logs.
+  STREAM_RECONCILE_DEBUG = "1"
 
 [http_service]
   internal_port = 8080

@@ -214,8 +214,8 @@ func TestStreamBookReconcileSkipsWhenBudgetSpent(t *testing.T) {
 func TestMergeHistoryAPIAuthoritative(t *testing.T) {
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	at := func(i int) time.Time { return t0.Add(time.Duration(i) * time.Minute) }
-	hist := []bar{{at(0), 1}, {at(1), 2}, {at(2), 3}, {at(3), 4}}
-	api := []bar{{at(1), 20}, {at(2), 30}}
+	hist := []bar{{start: at(0), close: 1}, {start: at(1), close: 2}, {start: at(2), close: 3}, {start: at(3), close: 4}}
+	api := []bar{{start: at(1), close: 20}, {start: at(2), close: 30}}
 	got := mergeHistory(hist, api)
 	want := []float64{1, 20, 30, 4}
 	if len(got) != len(want) {
