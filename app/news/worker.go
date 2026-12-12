@@ -20,7 +20,9 @@ import (
 
 const (
 	DefaultInterval = time.Minute
-	fetchLimit      = 10
+	// Twelve Data /press_releases pages; fetch enough that a short outage
+	// still surfaces every new item (once-per-id across restarts).
+	fetchLimit = 50
 )
 
 type Source interface {

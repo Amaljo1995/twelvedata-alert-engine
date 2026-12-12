@@ -24,9 +24,13 @@ type symbolState struct {
 	builders map[string]*CandleBuilder // interval -> builder
 	inds     map[string]indicatorSlot  // IndicatorKey -> slot
 	warmed   map[string]bool           // interval warmed
+	warming  bool                      // true while historical closes are applied
 	lastTS   time.Time
 	lastPx   float64
+	lastUsed time.Time
 }
+
+const maxStreamSymbols = 2048
 
 type indicatorSlot struct {
 	name     string
@@ -105,6 +109,9 @@ func (b *StreamBook) EnsureIndicators(symbol string, inds []*condition.Indicator
 func (b *StreamBook) getLocked(symbol string) *symbolState {
 	st, ok := b.symbols[symbol]
 	if !ok {
+		if len(b.symbols) >= maxStreamSymbols {
+			b.evictColdLocked()
+		}
 		st = &symbolState{
 			builders: map[string]*CandleBuilder{},
 			inds:     map[string]indicatorSlot{},
@@ -112,7 +119,25 @@ func (b *StreamBook) getLocked(symbol string) *symbolState {
 		}
 		b.symbols[symbol] = st
 	}
+	st.lastUsed = time.Now()
 	return st
+}
+
+func (b *StreamBook) evictColdLocked() {
+	var oldest string
+	var oldestTS time.Time
+	first := true
+	for sym, st := range b.symbols {
+		if st.warming {
+			continue
+		}
+		if first || st.lastUsed.Before(oldestTS) {
+			oldest, oldestTS, first = sym, st.lastUsed, false
+		}
+	}
+	if oldest != "" {
+		delete(b.symbols, oldest)
+	}
 }
 
 // WarmFromAPI loads closed candles for needed intervals and seeds indicators.
@@ -144,10 +169,16 @@ func (b *StreamBook) WarmFromAPI(ctx context.Context, symbol string) error {
 			return err
 		}
 		b.mu.Lock()
+		if st.warmed[interval] {
+			b.mu.Unlock()
+			continue
+		}
+		st.warming = true
 		for _, v := range series {
 			b.applyCloseLocked(st, interval, v.Close)
 		}
 		st.warmed[interval] = true
+		st.warming = false
 		b.mu.Unlock()
 		b.log.Info("warmed indicators", "symbol", symbol, "interval", interval, "candles", len(series))
 	}
@@ -159,6 +190,12 @@ func (b *StreamBook) OnTick(symbol string, price float64, ts time.Time) map[stri
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	st := b.getLocked(symbol)
+	if st.warming {
+		// Avoid applying a live close on top of an in-progress historical warm-up.
+		st.lastPx = price
+		st.lastTS = ts
+		return b.snapshotLocked(st)
+	}
 	st.lastPx = price
 	st.lastTS = ts
 

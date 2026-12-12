@@ -69,7 +69,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	router := api.NewRouter(api.Deps{
 		Rules:  rule.NewController(ruleSvc, eng, source),
 		Alerts: alert.NewController(alertRepo),
-		Eval:   eval.NewController(eng, cfg.EvalToken),
+		Eval:   eval.NewController(eng),
 		Metrics: func() gin.H {
 			lat := eng.LatencyStats()
 			return gin.H{

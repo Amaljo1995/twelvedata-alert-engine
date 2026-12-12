@@ -2,7 +2,6 @@ package eval
 
 import (
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/engine"
@@ -11,12 +10,11 @@ import (
 )
 
 type Controller struct {
-	engine    *engine.Service
-	evalToken string
+	engine *engine.Service
 }
 
-func NewController(eng *engine.Service, evalToken string) *Controller {
-	return &Controller{engine: eng, evalToken: evalToken}
+func NewController(eng *engine.Service) *Controller {
+	return &Controller{engine: eng}
 }
 
 func (c *Controller) Register(r gin.IRoutes) {
@@ -31,30 +29,9 @@ type tickRequest struct {
 	} `json:"ticks"`
 }
 
+// ticks is public: no Authorization header required (organisers call with
+// Content-Type: application/json only).
 func (c *Controller) ticks(ctx *gin.Context) {
-	if c.evalToken == "" {
-		// If no token configured, still require Authorization header for safety in prod,
-		// but for local public evals without a token yet, allow when EVAL_TOKEN is unset
-		// only when explicitly empty means "auth disabled for local". Spec says 401 without token.
-		auth := ctx.GetHeader("Authorization")
-		if auth == "" {
-			httpx.Unauthorized(ctx, "missing Authorization Bearer token")
-			return
-		}
-		if !strings.HasPrefix(auth, "Bearer ") || strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")) == "" {
-			httpx.Unauthorized(ctx, "invalid Authorization Bearer token")
-			return
-		}
-		// EVAL_TOKEN not set: accept any non-empty bearer for local development.
-	} else {
-		auth := ctx.GetHeader("Authorization")
-		want := "Bearer " + c.evalToken
-		if auth != want {
-			httpx.Unauthorized(ctx, "invalid Authorization Bearer token")
-			return
-		}
-	}
-
 	var req tickRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
 		httpx.BadRequest(ctx, "malformed JSON")

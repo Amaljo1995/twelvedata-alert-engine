@@ -1,0 +1,222 @@
+{
+  "results": [
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "1h",
+      "Name": "sma",
+      "ErrPct": 0.000013246745388456289,
+      "Local": 1.0784321428571413,
+      "TD": 1.078432,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "1h",
+      "Name": "ema",
+      "ErrPct": 0.00004070253885265204,
+      "Local": 1.0784744389662988,
+      "TD": 1.078474,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "1h",
+      "Name": "rsi",
+      "ErrPct": 0.0000059079770877433015,
+      "Local": 43.954482596820604,
+      "TD": 43.95448,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "1h",
+      "Name": "macd",
+      "ErrPct": 2.2718093511016686e-7,
+      "Local": -0.0004898865611129288,
+      "TD": -0.00048988656,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "1h",
+      "Name": "bbands",
+      "ErrPct": 0.000013246745553172918,
+      "Local": 1.078432142857143,
+      "TD": 1.078432,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "1h",
+      "Name": "roc",
+      "ErrPct": 0.0000031151743217067115,
+      "Local": -0.015764533508907285,
+      "TD": -0.015764534,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "5min",
+      "Name": "sma",
+      "ErrPct": 0.000013247531918825042,
+      "Local": 1.078367857142855,
+      "TD": 1.078368,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "5min",
+      "Name": "ema",
+      "ErrPct": 0.0000075024463901347,
+      "Local": 1.0783519190972193,
+      "TD": 1.078352,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "5min",
+      "Name": "rsi",
+      "ErrPct": 0.000008226094306718842,
+      "Local": 42.260756523590025,
+      "TD": 42.26076,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "5min",
+      "Name": "macd",
+      "ErrPct": 0,
+      "Local": -0.00001751324714582836,
+      "TD": -0.000017513247,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "5min",
+      "Name": "bbands",
+      "ErrPct": 0.000013247531712917033,
+      "Local": 1.0783678571428572,
+      "TD": 1.078368,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "EUR/USD",
+      "Interval": "5min",
+      "Name": "roc",
+      "ErrPct": 0.0000014563064294526195,
+      "Local": -0.012982918189071069,
+      "TD": -0.012982918,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "1h",
+      "Name": "sma",
+      "ErrPct": 3.016427437446333e-9,
+      "Local": 47359.868571428575,
+      "TD": 47359.86857,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "1h",
+      "Name": "ema",
+      "ErrPct": 2.8944477193842755e-9,
+      "Local": 47385.954038628435,
+      "TD": 47385.95404,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "1h",
+      "Name": "rsi",
+      "ErrPct": 0.0000017021864629161894,
+      "Local": 59.81609898181844,
+      "TD": 59.8161,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "1h",
+      "Name": "macd",
+      "ErrPct": 0.000001150025857881152,
+      "Local": 161.78743186059728,
+      "TD": 161.78743,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "1h",
+      "Name": "bbands",
+      "ErrPct": 3.016427437446333e-9,
+      "Local": 47359.868571428575,
+      "TD": 47359.86857,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "1h",
+      "Name": "roc",
+      "ErrPct": 0.00015819385351435942,
+      "Local": 2.4920539422699264,
+      "TD": 2.49205,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "5min",
+      "Name": "sma",
+      "ErrPct": 5.997108506045708e-9,
+      "Local": 47641.79785714287,
+      "TD": 47641.79786,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "5min",
+      "Name": "ema",
+      "ErrPct": 9.412337778295344e-9,
+      "Local": 47629.45199551695,
+      "TD": 47629.452,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "5min",
+      "Name": "rsi",
+      "ErrPct": 0.000002738729669324035,
+      "Local": 58.95154838547641,
+      "TD": 58.95155,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "5min",
+      "Name": "macd",
+      "ErrPct": 0.00000805309566979105,
+      "Local": 31.297347479594464,
+      "TD": 31.29735,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "5min",
+      "Name": "bbands",
+      "ErrPct": 5.997139050474932e-9,
+      "Local": 47641.797857142854,
+      "TD": 47641.79786,
+      "Status": "PASS"
+    },
+    {
+      "Symbol": "BTC/USD",
+      "Interval": "5min",
+      "Name": "roc",
+      "ErrPct": 7.87135592863678e-7,
+      "Local": 0.23419710815655118,
+      "TD": 0.23419711,
+      "Status": "PASS"
+    }
+  ],
+  "tolerance_pct": 0.5,
+  "worst_error_pct": 0.00015819385351435942
+}

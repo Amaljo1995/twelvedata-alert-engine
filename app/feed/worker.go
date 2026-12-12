@@ -130,6 +130,7 @@ func (w *Worker) session(ctx context.Context) error {
 	errCh := make(chan error, 1)
 	go func() {
 		for {
+			_ = conn.SetReadDeadline(time.Now().Add(45 * time.Second))
 			_, data, err := conn.ReadMessage()
 			if err != nil {
 				errCh <- err
@@ -141,12 +142,19 @@ func (w *Worker) session(ctx context.Context) error {
 
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	ping := time.NewTicker(20 * time.Second)
+	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-errCh:
 			return err
+		case <-ping.C:
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := conn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second)); err != nil {
+				return err
+			}
 		case <-ticker.C:
 			if err := w.resync(ctx, conn); err != nil {
 				return err

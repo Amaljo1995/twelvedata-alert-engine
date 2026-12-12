@@ -63,16 +63,19 @@ func evalNode(n *Node, snap Snapshot, state *State, path string, values map[stri
 		return false, fmt.Errorf("nil condition")
 	}
 	if len(n.All) > 0 {
+		// Evaluate every child so crosses keep HasPrev even when an earlier
+		// sibling is false (no short-circuit of state updates).
+		allTrue := true
 		for i, c := range n.All {
 			ok, err := evalNode(c, snap, state, fmt.Sprintf("%s.all[%d]", path, i), values)
 			if err != nil {
 				return false, err
 			}
 			if !ok {
-				return false, nil
+				allTrue = false
 			}
 		}
-		return true, nil
+		return allTrue, nil
 	}
 	if len(n.Any) > 0 {
 		anyTrue := false
