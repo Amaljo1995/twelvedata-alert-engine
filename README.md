@@ -53,9 +53,9 @@ Live demo: https://td-alerts-amaljose.fly.dev/ (OpenAPI: https://td-alerts-amalj
 | --- | --- | --- |
 | 1 Daily data + backtest | **Done** | Public D01–D13 pass |
 | 2 Stream (WebSocket) | **Done** | Public S01–S05 + field/order/isolation pass on live forex/crypto |
-| 3 Restart / durability | **Done** | SQLite for rules, alerts, fire state, EVAL ticks; unit test + WS reconnect with exponential backoff (≤10s) |
-| 4 Stream indicators | **Done (local)** | Candles from ticks (1min/5min/1h); incremental sma/ema/rsi/macd/bbands/roc; warm-up from `/time_series` when keyed; fixture math within 0.5% |
-| 5 Scale | **Partial** | Per-symbol `rule_symbols` index; loadtest creates 2k rules + 2k EVAL ticks; heap stayed low |
+| 3 Restart / durability | **Done** | Live Fly `fly machine restart`: health+rules back in **~3.8 s**; rules persisted; no duplicate alerts; stream re-fired after restart |
+| 4 Stream indicators | **Done** | Candles from ticks; incremental sma/ema/rsi/macd/bbands/roc; warm-up from `/time_series`; `scripts/indicator_parity.go` vs TD REST ≤**0.0002%** worst on EUR/USD+BTC/USD × 1h/5min |
+| 5 Scale | **Done** | Per-symbol index; `cmd/loadtest` 200 users × 10 rules (2k) + 800 EVAL ticks: **server RSS ~35 MB**, tick-to-alert **p50≈192 ms / p99≈383 ms** (< 1 s) |
 | 6 Fundamentals | **Done** | Public F01–F03 pass |
 | 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `cmd/creditstest`: 15k requests → 1,000 credits, max 610 in any minute |
 | 8 News/earnings | **Done** | Earnings via `field`; news alerts via `{"news":{}}` + `/press_releases` worker (once per item) |
@@ -68,9 +68,17 @@ Latency is `detected_at − triggered_at` (engine wall clock when the alert is s
 | Source | Samples | p50 | p99 |
 | --- | ---: | ---: | ---: |
 | In-process (`go test ./app/engine -run Latency`) | 200 | **~0.03 ms** | **~0.13 ms** |
-| Public stream evals against Fly (`run_evals.py`) | stream alerts | **~2 ms** | **~2 ms** |
+| Public stream evals against Fly (`run_evals.py`) | stream alerts | **~2–5 ms** | **~6 ms** |
 
 Level 5 asks for under 1 s; we stay well under that on both synthetic and live paths.
+
+### Live restart (level 3)
+
+Measured on `td-alerts-amaljose` with `fly machine restart 8655302b735208`:
+
+- Time from restart command until `/healthz` + `/users/.../rules` returned 200: **3842 ms**
+- Rules still present; alert_id set unchanged (no duplicates)
+- New EUR/USD price rule fired again from the live WebSocket after restart
 
 ## How rules are found for a tick
 

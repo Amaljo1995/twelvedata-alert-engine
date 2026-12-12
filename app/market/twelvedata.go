@@ -170,10 +170,18 @@ func (c *Client) getJSON(ctx context.Context, rawURL string) (any, error) {
 }
 
 func (c *Client) waitNextMinute() {
+	// Align to the limiter's window (UTC minute in production; shorter in tests).
+	period := time.Minute
+	if c.credits != nil {
+		period = c.credits.Period()
+	}
 	now := time.Now().UTC()
-	next := now.Truncate(time.Minute).Add(time.Minute)
+	next := now.Truncate(period).Add(period)
 	wait := time.Until(next) + 50*time.Millisecond
-	c.log.Warn("credit budget exhausted, waiting for next minute", "wait", wait.String())
+	if wait < 0 {
+		wait = 50 * time.Millisecond
+	}
+	c.log.Warn("credit budget exhausted, waiting for next window", "wait", wait.String(), "period", period.String())
 	time.Sleep(wait)
 }
 

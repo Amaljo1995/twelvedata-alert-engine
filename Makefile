@@ -1,4 +1,4 @@
-.PHONY: build test race run evals evals-stream loadtest creditstest fmt lint
+.PHONY: build test race run evals evals-stream loadtest creditstest parity fmt lint
 
 build:
 	go build -o bin/alert-engine ./cmd/server
@@ -30,6 +30,9 @@ loadtest: build
 
 creditstest:
 	go run ./cmd/creditstest -users 500 -symbols 500 -requests 20
+
+parity:
+	go run ./scripts/indicator_parity.go
 
 deploy:
 	./scripts/deploy.sh

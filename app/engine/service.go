@@ -201,7 +201,9 @@ func (s *Service) commitFire(ctx context.Context, r Rule, symbol string, trigger
 		if err := s.alerts.Save(ctx, a); err != nil {
 			return err
 		}
-		s.latency.Observe(detected.Sub(triggeredAt.UTC()))
+		if d := detected.Sub(triggeredAt.UTC()); d >= 0 {
+			s.latency.Observe(d)
+		}
 		s.log.Info("alert fired", "rule_id", r.RuleID, "symbol", symbol, "triggered_at", a.TriggeredAt)
 	}
 	return s.saveState(ctx, r.RuleID, symbol, st)
