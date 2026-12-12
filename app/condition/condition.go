@@ -41,8 +41,6 @@ type Indicator struct {
 	// Params are numeric indicator parameters other than time_period
 	// (macd fast/slow/signal_period, bbands sd), forwarded to Twelve Data.
 	Params map[string]float64
-	// Extra params forwarded to Twelve Data indicator endpoints (e.g. sd for bbands).
-	Extra map[string]any
 }
 
 // IndicatorOutputs lists the lines of multi-line indicators; the first is the default.
@@ -229,8 +227,11 @@ func parseIndicator(m map[string]any) (*Indicator, error) {
 			return nil, fmt.Errorf("indicator.time_period out of range (max 5000)")
 		}
 		tp = int(f)
-	} else if indicatorNeedsTimePeriod(nameLower) {
-		return nil, fmt.Errorf("indicator.time_period must be a positive integer")
+	} else {
+		tp = defaultTimePeriod[nameLower]
+	}
+	if err := checkIndicatorKeys(nameLower, m); err != nil {
+		return nil, err
 	}
 	if v, ok := m["sd"]; ok {
 		f, err := asFloat(v)
@@ -260,14 +261,7 @@ func parseIndicator(m map[string]any) (*Indicator, error) {
 		}
 		params[k] = f
 	}
-	extra := map[string]any{}
-	for k, v := range m {
-		if k == "name" || k == "interval" || k == "time_period" || k == "output" {
-			continue
-		}
-		extra[k] = v
-	}
-	return &Indicator{Name: nameLower, Interval: interval, TimePeriod: tp, Output: output, Params: params, Extra: extra}, nil
+	return &Indicator{Name: nameLower, Interval: interval, TimePeriod: tp, Output: output, Params: params}, nil
 }
 
 func parseIndicatorOutput(name string, raw any) (string, error) {

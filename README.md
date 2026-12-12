@@ -268,7 +268,7 @@ Stable machine-readable schema: **`GET /openapi.yaml`** (also linked above). JSO
 - `GET /metrics` → receive-time latency percentiles + credit counters + operators/operands/sources
 - `GET /healthz` → `{"status":"ok"}`
 
-Create-rule validation returns **400** (never 201) naming the field for: unknown `indicator.name`, non-positive/`out of range` `time_period`, multi-key operands, `all`+`any` on one node, wrong JSON types (e.g. `symbols` as string).
+Create-rule validation returns **400** (never 201) naming the field for: unknown `indicator.name`, non-positive/`out of range` `time_period`, unknown indicator keys, multi-key operands, `all`+`any` on one node, wrong JSON types (e.g. `symbols` as string). A missing `time_period` uses Twelve Data's defaults (sma/ema/roc 9, rsi 14, bbands 20).
 
 ## Extensibility (one registry each)
 

@@ -15,7 +15,7 @@
   const KIND_LABELS = {
     price: "Price", indicator: "Indicator", field: "Fundamental", value: "Value", news: "Fresh news", raw: "Custom JSON",
   };
-  // The API accepts exactly these indicator names; all but macd require time_period.
+  // The API accepts exactly these indicator names; a blank period uses the API default.
   const INDICATORS = [
     { name: "rsi", label: "RSI", period: "14" },
     { name: "sma", label: "SMA", period: "20" },

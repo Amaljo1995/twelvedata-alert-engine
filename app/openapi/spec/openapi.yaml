@@ -272,7 +272,8 @@ components:
         Nested all/any/comparison. A node may use exactly one of all or any,
         or a comparison (left/op/right). Operands must have exactly one key
         (price|value|indicator|field|news). Indicator names: sma, ema, rsi,
-        macd, bbands, roc. time_period must be a positive integer when required.
+        macd, bbands, roc. time_period is optional and defaults to the Twelve Data
+        value (sma/ema/roc 9, rsi 14, bbands 20); when set it must be a positive integer.
         Wrong JSON types and unknown fields return 400 naming the field.
         Trees may nest at most 64 levels and each all/any holds at most 500 entries.
         Multi-line indicators pick a line with `output`: macd -> macd (default),
