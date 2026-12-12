@@ -54,8 +54,8 @@ Live demo: https://td-alerts-amaljose.fly.dev/ (OpenAPI: https://td-alerts-amalj
 | 1 Daily data + backtest | **Done** | Public D01–D13 pass |
 | 2 Stream (WebSocket) | **Done** | Public S01–S05 + field/order/isolation pass on live forex/crypto |
 | 3 Restart / durability | **Done** | Live Fly `fly machine restart`: health+rules back in **~3.8 s**; rules persisted; no duplicate alerts; stream re-fired after restart |
-| 4 Stream indicators | **Done** | Candles from ticks; sma/ema/rsi/macd/bbands/roc recomputed from a close history that Twelve Data's own closes overwrite as soon as they are published. Warm-up uses only completed UTC `/time_series` bars and re-runs on every WebSocket (re)connect, which covers cold starts. See [Live indicator accuracy](#live-indicator-accuracy-level-4) |
-| 5 Scale | **Done** | Per-symbol index; EVAL batches commit in **one SQLite WAL transaction**; loadtest + concurrent `/eval/ticks` bursts stay **well under 1 s** |
+| 4 Stream indicators | **Partial** (1min verified live, 5min not yet) | Candles from ticks; sma/ema/rsi/macd/bbands/roc recomputed from a close history that Twelve Data's own closes overwrite as soon as they are published. Warm-up uses only completed UTC `/time_series` bars and re-runs on every WebSocket (re)connect, which covers cold starts. See [Live indicator accuracy](#live-indicator-accuracy-level-4) |
+| 5 Scale | **Done** | Per-symbol index; EVAL batches commit in **one SQLite WAL transaction** and are serialised per symbol (no duplicate or missed alerts under concurrent POSTs). Live Fly: 500 rules, 10 concurrent `POST /eval/ticks` with 240 ticks total → **0.72 s wall, p50 0.64 s** |
 | 6 Fundamentals | **Done** | Public F01–F03 pass |
 | 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `GET /metrics` → `credits.{used_this_minute,budget,rate_limits_429,wait_events}` |
 | 8 News/earnings | **Done** | Earnings via `field`; news alerts via `{"news":{}}` + `/press_releases` worker (once per item) |
@@ -104,7 +104,34 @@ Proof:
   `StreamBook`. For every 1min and 5min close it compares RSI(14), MACD and ROC(9) with
   `/rsi`, `/macd` and `/roc` for that exact bar: `TWELVEDATA_API_KEY=... go run ./scripts/live_parity.go`.
 
+Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
+
+| Interval | Checks | Within 0.5% | Worst error after reconcile | Error at close (stream only) |
+| --- | ---: | ---: | ---: | ---: |
+| 1min | 66 | 63 | 0.00002% on reconciled bars | up to ~40% (MACD/ROC on EUR/USD) |
+| 5min | 12 | 1 | 2–4% RSI, more on MACD/ROC | — |
+
+- **1min:** every reconciled bar matched the API to 0.00002%. The three misses were one
+  EUR/USD bar that the API had not yet published 40 s after the close (still provisional).
+- **5min: not done.** Warm-up and reconcile alone reproduce the API's 5min RSI exactly
+  (offline check, 300 bars plus a 30-bar merge: 56.96609 vs 56.96609). In the live run, though,
+  the value drifts 2–4% after the close, and the cause is not found yet. Treat stream
+  indicators on 5min and 1h as approximate.
+
 `GET /metrics` → `stream_reconcile.{reconciles,skips,errors,max_stream_vs_api_close_drift_pct}`.
+
+### Hardening
+
+- The Twelve Data API key is redacted from every upstream error, so it never reaches an HTTP
+  response or a log line.
+- Request bodies are capped at 1 MiB (413). A `400` is only returned for validation errors
+  and names the field; server faults return `500`, and market-data failures `502`, each with
+  a generic message (details go to the slog log).
+- Limits: up to 200 symbols per rule, 64 characters per symbol (no whitespace), condition
+  depth 64, 500 entries per `all`/`any`, backtest `days` 1–5000.
+- The HTTP server sets read, read-header and idle timeouts plus `MaxHeaderBytes`. There is
+  deliberately no write timeout, because a backtest can wait for the next credit window.
+- 429 waits honour the request context. `golangci-lint` is clean, including gosec and noctx.
 
 ### UI (level 9)
 
