@@ -2,192 +2,119 @@ package main
 
 import (
 	"context"
-	"flag"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
-	"github.com/amal-jose/hackathon-alert-engine/internal/server"
-	"github.com/amal-jose/hackathon-alert-engine/pkg/config"
-	"github.com/amal-jose/hackathon-alert-engine/pkg/delivery"
-	"github.com/amal-jose/hackathon-alert-engine/pkg/engine"
-	"github.com/amal-jose/hackathon-alert-engine/pkg/feed"
-	"github.com/amal-jose/hackathon-alert-engine/pkg/metrics"
-	"github.com/amal-jose/hackathon-alert-engine/pkg/persistence"
+	"github.com/amal-jose/hackathon-alert-engine/app/alert"
+	"github.com/amal-jose/hackathon-alert-engine/app/api"
+	"github.com/amal-jose/hackathon-alert-engine/app/engine"
+	"github.com/amal-jose/hackathon-alert-engine/app/eval"
+	"github.com/amal-jose/hackathon-alert-engine/app/feed"
+	"github.com/amal-jose/hackathon-alert-engine/app/market"
+	"github.com/amal-jose/hackathon-alert-engine/app/rule"
+	"github.com/amal-jose/hackathon-alert-engine/internal/config"
+	"github.com/amal-jose/hackathon-alert-engine/internal/httpx"
+	"github.com/amal-jose/hackathon-alert-engine/internal/store"
+	"github.com/spf13/cobra"
 )
 
 func main() {
-	// Handle healthcheck flag for Docker HEALTHCHECK
-	healthcheck := flag.Bool("healthcheck", false, "Run health check and exit")
-	flag.Parse()
-
-	if *healthcheck {
-		resp, err := http.Get("http://localhost:8080/healthz")
-		if err != nil || resp.StatusCode != 200 {
-			os.Exit(1)
-		}
-		os.Exit(0)
+	root := &cobra.Command{
+		Use:   "alert-engine",
+		Short: "Twelve Data hackathon alert engine",
 	}
-
-	log.SetFlags(log.LstdFlags | log.Lshortfile)
-	log.Println("Starting Alert Engine...")
-
-	// Load configuration
-	cfg := config.LoadFromEnv()
-
-	// Initialize metrics
-	var metricsClient *metrics.Client
-	if cfg.MetricsEnabled {
-		metricsClient = metrics.NewClient()
-		log.Println("Metrics enabled on /metrics")
+	root.AddCommand(serveCmd())
+	if err := root.Execute(); err != nil {
+		os.Exit(1)
 	}
+}
 
-	// Initialize feed source
-	var feedSource feed.Source
-	switch cfg.FeedType {
-	case "twelvedata-ws":
-		feedSource = feed.NewTwelveDataWSSource(
-			cfg.FeedURL,
-			cfg.FeedAPIKey,
-			cfg.FeedSymbols,
-			cfg.FeedQueueSize,
-			cfg.FeedReconnectDelay,
-		)
-	case "synthetic":
-		feedSource = feed.NewSyntheticSource(
-			cfg.SyntheticTickRate,
-			cfg.SyntheticNumSymbols,
-			cfg.SyntheticPriceMin,
-			cfg.SyntheticPriceMax,
-			cfg.SyntheticVariability,
-		)
-	default:
-		log.Fatalf("Unknown feed type: %s", cfg.FeedType)
-	}
+func serveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "serve",
+		Short: "Run the HTTP API, WebSocket feed and UI",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg := config.Load()
+			log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: parseLevel(cfg.LogLevel)}))
 
-	log.Printf("Feed source: %s", cfg.FeedType)
-
-	// Initialize persistence
-	var store persistence.Store
-	switch cfg.PersistenceType {
-	case "memory":
-		store = persistence.NewMemoryStore()
-	default:
-		log.Fatalf("Unknown persistence type: %s", cfg.PersistenceType)
-	}
-
-	// Initialize engine
-	engineCfg := engine.EngineConfig{
-		Workers:      cfg.EngineWorkers,
-		BufferSize:   cfg.EngineBufferSize,
-		Timeout:      cfg.EngineTimeout,
-		HysteresisPct: cfg.EngineHysteresisPct,
-		MaxRules:     cfg.EngineMaxRules,
-	}
-	alertEngine := engine.NewAlertEngine(engineCfg, metricsClient)
-
-	// Initialize delivery
-	sseChannel := delivery.NewSSEChannel()
-	logChannel := delivery.NewLogChannel()
-	channels := []delivery.Channel{sseChannel, logChannel}
-
-	dedupStore := delivery.NewMemoryDedupStore(24 * time.Hour)
-
-	deliveryCfg := delivery.Config{
-		Workers:   cfg.DeliveryWorkers,
-		QueueSize: cfg.DeliveryQueueSize,
-		Retries:   cfg.DeliveryRetries,
-		Timeout:   cfg.DeliveryTimeout,
-	}
-	deliveryManager := delivery.NewDeliveryManager(deliveryCfg, channels, dedupStore)
-
-	// Initialize HTTP server
-	serverCfg := server.Config{
-		Addr: cfg.HTTPAddr,
-		Port: cfg.HTTPPort,
-	}
-	httpServer := server.NewServer(serverCfg, alertEngine, feedSource, deliveryManager, sseChannel, store)
-
-	// Start components
-	if err := feedSource.Start(); err != nil {
-		log.Fatalf("Failed to start feed: %v", err)
-	}
-	log.Println("Feed source started")
-
-	if err := alertEngine.Start(); err != nil {
-		log.Fatalf("Failed to start engine: %v", err)
-	}
-	log.Println("Alert engine started")
-
-	if err := deliveryManager.Start(); err != nil {
-		log.Fatalf("Failed to start delivery: %v", err)
-	}
-	log.Println("Delivery manager started")
-
-	// Connect feed to engine
-	go func() {
-		for tick := range feedSource.Ticks() {
-			alertEngine.ProcessTick(tick)
-		}
-	}()
-
-	// Connect engine to delivery
-	go func() {
-		for alert := range alertEngine.Alerts() {
-			if err := deliveryManager.Deliver(alert); err != nil {
-				log.Printf("Failed to deliver alert: %v", err)
+			db, err := store.Open(cfg.DatabasePath)
+			if err != nil {
+				return fmt.Errorf("open db: %w", err)
 			}
-			// Also save to persistence
-			if err := store.SaveAlert(alert); err != nil {
-				log.Printf("Failed to save alert: %v", err)
+			defer db.Close()
+
+			var local *market.LocalStore
+			if cfg.CandlesPath != "" {
+				if ls, err := market.LoadLocalCandles(cfg.CandlesPath); err != nil {
+					log.Warn("local candles not loaded", "path", cfg.CandlesPath, "err", err)
+				} else {
+					local = ls
+					log.Info("loaded local candles", "path", cfg.CandlesPath, "symbols", len(ls.Candles))
+				}
 			}
-		}
-	}()
 
-	// Start HTTP server in goroutine
-	go func() {
-		if err := httpServer.Start(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("HTTP server failed: %v", err)
-		}
-	}()
+			credits := market.NewCreditLimiter(cfg.CreditBudget)
+			td := market.NewClient(cfg.TwelveDataAPIKey, credits, local, log)
 
-	log.Printf("HTTP server started on http://%s:%d", cfg.HTTPAddr, cfg.HTTPPort)
-	log.Println("Dashboard available at http://localhost:8080")
-	log.Println("Metrics available at http://localhost:8080/metrics")
+			ruleRepo := rule.NewRepository(db)
+			alertRepo := alert.NewRepository(db)
+			fireRepo := alert.NewFireStateRepo(db)
+			evalRepo := alert.NewEvalTickRepo(db)
+			source := rule.EngineSource{Repo: ruleRepo}
 
-	// Wait for shutdown signal
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-	<-sigChan
+			eng := engine.NewService(source, alertRepo, fireRepo, evalRepo, td, log)
+			ruleSvc := rule.NewService(ruleRepo, eng)
 
-	log.Println("Shutting down gracefully...")
+			router := api.NewRouter(api.Deps{
+				Rules:  rule.NewController(ruleSvc, eng, source),
+				Alerts: alert.NewController(alertRepo),
+				Eval:   eval.NewController(eng, cfg.EvalToken),
+				Log:    log,
+			})
 
-	// Graceful shutdown
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+			ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			defer cancel()
 
-	if err := httpServer.Stop(ctx); err != nil {
-		log.Printf("HTTP server shutdown error: %v", err)
+			feedWorker := feed.NewWorker(cfg.TwelveDataAPIKey, cfg.FeedURL, ruleRepo, eng, cfg.WSReconnectDelay, log)
+			go feedWorker.Run(ctx)
+
+			addr := fmt.Sprintf("%s:%s", cfg.HTTPAddr, cfg.Port)
+			srv := httpx.NewServer(addr, router, log)
+
+			errCh := make(chan error, 1)
+			go func() {
+				if err := srv.Start(); err != nil && err != http.ErrServerClosed {
+					errCh <- err
+				}
+			}()
+
+			select {
+			case <-ctx.Done():
+				log.Info("shutting down")
+			case err := <-errCh:
+				return err
+			}
+
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+			defer shutdownCancel()
+			return srv.Shutdown(shutdownCtx)
+		},
 	}
+}
 
-	if err := deliveryManager.Stop(); err != nil {
-		log.Printf("Delivery manager shutdown error: %v", err)
+func parseLevel(s string) slog.Level {
+	switch s {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
 	}
-
-	if err := alertEngine.Stop(); err != nil {
-		log.Printf("Engine shutdown error: %v", err)
-	}
-
-	if err := feedSource.Stop(); err != nil {
-		log.Printf("Feed shutdown error: %v", err)
-	}
-
-	if err := store.Close(); err != nil {
-		log.Printf("Store shutdown error: %v", err)
-	}
-
-	log.Println("Shutdown complete")
 }

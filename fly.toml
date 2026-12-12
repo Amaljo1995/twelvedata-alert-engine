@@ -1,7 +1,6 @@
 app = "alert-engine"
-primary_region = "sjc"
+primary_region = "ams"
 
-# Keep machines running (no auto-stop for production)
 kill_signal = "SIGTERM"
 kill_timeout = "30s"
 
@@ -12,25 +11,19 @@ kill_timeout = "30s"
   strategy = "rolling"
 
 [env]
-  FEED_TYPE = "synthetic"
-  SYNTHETIC_TICK_RATE = "1000"
-  SYNTHETIC_NUM_SYMBOLS = "100"
   HTTP_ADDR = "0.0.0.0"
-  ENGINE_WORKERS = "4"
-  ENGINE_BUFFER_SIZE = "10000"
-  DELIVERY_WORKERS = "10"
-  PERSISTENCE_TYPE = "memory"
-  METRICS_ENABLED = "true"
+  CANDLES_PATH = "/app/evals/public_candles.json"
+  DATABASE_PATH = "/data/engine.db"
   LOG_LEVEL = "info"
+  CREDIT_BUDGET = "610"
 
-# Always-on configuration
 [http_service]
   internal_port = 8080
   force_https = true
   auto_stop_machines = "off"
   auto_start_machines = true
   min_machines_running = 1
-  
+
   [http_service.checks]
     interval = "10s"
     timeout = "5s"
@@ -38,12 +31,14 @@ kill_timeout = "30s"
     method = "GET"
     path = "/healthz"
 
-# Small shared CPU machine (1GB RAM)
-# Note: Can use shared-cpu-1x with 512MB if lower memory suffices
+# shared-cpu-1x / 1GB (512MB also works for light demos)
 [[vm]]
   size = "shared-cpu-1x"
   memory = "1gb"
-  
-# Restart policy
+
 [restart]
   policy = "always"
+
+[mounts]
+  source = "engine_data"
+  destination = "/data"
