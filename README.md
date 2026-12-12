@@ -44,7 +44,9 @@ fly secrets set TWELVEDATA_API_KEY=... EVAL_TOKEN=...
 fly deploy
 ```
 
-UI: `/` · OpenAPI: `/openapi.yaml` · Health: `/healthz`
+UI: `/` · **OpenAPI (stable):** [`/openapi.yaml`](./app/openapi/spec/openapi.yaml) · Health: `/healthz` · Metrics: `/metrics`
+
+Live demo: https://td-alerts-amaljose.fly.dev/ (OpenAPI: https://td-alerts-amaljose.fly.dev/openapi.yaml)
 
 ## Levels completed
 
@@ -57,8 +59,19 @@ UI: `/` · OpenAPI: `/openapi.yaml` · Health: `/healthz`
 | 5 Scale | **Partial** | Per-symbol `rule_symbols` index; loadtest creates 2k rules + 2k EVAL ticks; heap stayed low |
 | 6 Fundamentals | **Done** | Public F01–F03 pass |
 | 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `cmd/creditstest`: 15k requests → 1,000 credits, max 610 in any minute |
-| 8 News/earnings | **Partial** | Earnings via `field` paths; any `field` endpoint (incl. news) resolves through the same fundamentals client |
-| 9 UI | **Done** | Templates for common rules; active list; live alerts |
+| 8 News/earnings | **Done** | Earnings via `field`; news alerts via `{"news":{}}` + `/press_releases` worker (once per item) |
+| 9 UI | **Done** | Trader desk UI; templates; health strip; live alerts |
+
+## Tick-to-alert latency
+
+Latency is `detected_at − triggered_at` (engine wall clock when the alert is saved minus the tick’s timestamp). Live samples are exposed at `GET /metrics` → `latency.{samples,p50_ms,p99_ms}`.
+
+| Source | Samples | p50 | p99 |
+| --- | ---: | ---: | ---: |
+| In-process (`go test ./app/engine -run Latency`) | 200 | **~0.03 ms** | **~0.13 ms** |
+| Public stream evals against Fly (`run_evals.py`) | stream alerts | **~1 ms** | **~3 ms** |
+
+Level 5 asks for under 1 s; we stay well under that on both synthetic and live paths.
 
 ## How rules are found for a tick
 
@@ -127,7 +140,7 @@ go run ./cmd/creditstest -budget 50 -window 5s -users 200 -symbols 60 -requests 
 
 ## API
 
-Machine-readable schema: `/openapi.yaml`.
+Stable machine-readable schema: **`GET /openapi.yaml`** (also linked above). JSON is consistent (`{"error":"..."}` on failures). Create-rule `400`s name the field path and what to send, e.g. `condition: unknown operator "between"; expected one of: crosses_above, crosses_below, gt, gte, lt, lte`.
 
 - `POST /users/{id}/rules` → `201 {"rule_id"}` or `400 {"error":"..."}`
 - `GET /users/{id}/rules` → `{"rules":[...]}`
@@ -135,6 +148,28 @@ Machine-readable schema: `/openapi.yaml`.
 - `GET /users/{id}/alerts?since=` → `{"alerts":[...]}`
 - `GET /users/{id}/rules/{id}/backtest?days=30` → `{"alerts":[...]}`
 - `POST /eval/ticks` + `Authorization: Bearer <EVAL_TOKEN>` → `200 {"accepted":N}` after alerts are saved
+- `GET /metrics` → latency percentiles + registered operators/operands/data sources
+- `GET /healthz` → `{"status":"ok"}`
+
+## Extensibility (one registry each)
+
+| Add… | Where (one place) | How |
+| --- | --- | --- |
+| **Operator** (`eq`, …) | `condition.RegisterOperator` in `app/condition/registry.go` | Provide `Name` + `Eval` func; parse/eval pick it up automatically. |
+| **Operand** (`volume`, …) | `condition.RegisterOperand` in `app/condition/registry.go` | Provide `Parse` + `Resolve`; JSON key = `Name`. |
+| **Data source** (fundamentals endpoint) | `market.RegisterDataSource` in `app/market/sources.go` | First segment of a `field` path; `Client.Fundamentals` already GETs any registered endpoint. |
+| **News-like poller** | `app/news` worker pattern | New worker + optional operand; keep credits on `CreditLimiter`. |
+
+No unused “future” interfaces — packages only expose layers they use (`controller` / `service` / `repository` / `worker` as needed).
+
+## Code layout & quality
+
+- Domains under `app/<name>/` with the layers that exist for that domain (`rule` has controller+service+repository; `feed`/`news` are workers; `engine` is the match service).
+- `cmd/server/main.go` only registers cobra commands; `serve` wires deps in `serve.go`.
+- HTTP: `gin.New()` + explicit `Recovery` + request logging (`log/slog`) — never `gin.Default()`.
+- Logging: `log/slog` only in the server path.
+- Tests: stdlib `testing` only (no testify). Prefer stdlib before third-party deps.
+- Quality gate: `gofmt`, `go test -race ./...`, `golangci-lint run ./...` (default config) — all clean.
 
 ## Env
 

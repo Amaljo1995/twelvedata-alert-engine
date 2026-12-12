@@ -40,6 +40,7 @@ type Service struct {
 	evalTicks *alert.EvalTickRepo
 	market    *market.Client
 	book      *market.StreamBook
+	latency   *LatencyTracker
 	log       *slog.Logger
 
 	subCh chan struct{}
@@ -60,6 +61,7 @@ func NewService(
 		evalTicks: evalTicks,
 		market:    marketClient,
 		book:      market.NewStreamBook(marketClient, log),
+		latency:   NewLatencyTracker(),
 		log:       log,
 		subCh:     make(chan struct{}, 1),
 	}
@@ -182,6 +184,7 @@ func (s *Service) commitFire(ctx context.Context, r Rule, symbol string, trigger
 	}
 	if shouldFire {
 		st.Fired = true
+		detected := time.Now().UTC()
 		id := fmt.Sprintf("%s-%s-%d", r.RuleID, symbol, triggeredAt.UTC().UnixNano())
 		a := alert.Alert{
 			AlertID:     id,
@@ -189,7 +192,7 @@ func (s *Service) commitFire(ctx context.Context, r Rule, symbol string, trigger
 			UserID:      r.UserID,
 			Symbol:      symbol,
 			TriggeredAt: formatTS(triggeredAt),
-			DetectedAt:  formatTS(time.Now().UTC()),
+			DetectedAt:  formatTS(detected),
 			Values:      res.Values,
 		}
 		if a.Values == nil {
@@ -198,6 +201,7 @@ func (s *Service) commitFire(ctx context.Context, r Rule, symbol string, trigger
 		if err := s.alerts.Save(ctx, a); err != nil {
 			return err
 		}
+		s.latency.Observe(detected.Sub(triggeredAt.UTC()))
 		s.log.Info("alert fired", "rule_id", r.RuleID, "symbol", symbol, "triggered_at", a.TriggeredAt)
 	}
 	return s.saveState(ctx, r.RuleID, symbol, st)

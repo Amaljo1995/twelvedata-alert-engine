@@ -24,18 +24,18 @@ func NewService(repo *Repository, notifier SymbolNotifier) *Service {
 
 func (s *Service) Create(ctx context.Context, userID string, req CreateRequest) (CreateResponse, error) {
 	if strings.TrimSpace(req.Name) == "" {
-		return CreateResponse{}, fmt.Errorf("name is required")
+		return CreateResponse{}, fmt.Errorf("name: required non-empty string")
 	}
 	if len(req.Symbols) == 0 {
 		return CreateResponse{}, fmt.Errorf("symbols must be a non-empty array")
 	}
 	for i, sym := range req.Symbols {
 		if strings.TrimSpace(sym) == "" {
-			return CreateResponse{}, fmt.Errorf("symbols[%d] is empty", i)
+			return CreateResponse{}, fmt.Errorf("symbols[%d]: expected non-empty string", i)
 		}
 	}
 	if _, err := condition.ParseCondition(req.Condition); err != nil {
-		return CreateResponse{}, err
+		return CreateResponse{}, fmt.Errorf("condition: %w", err)
 	}
 	id := newID()
 	rule := Rule{

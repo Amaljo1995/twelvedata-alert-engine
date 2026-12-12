@@ -3,7 +3,7 @@ package condition
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
+	"sort"
 )
 
 // Supported intervals for indicators (stream + daily).
@@ -12,11 +12,6 @@ var supportedIntervals = map[string]bool{
 	"5min": true,
 	"1h":   true,
 	"1day": true,
-}
-
-var supportedOps = map[string]bool{
-	"gt": true, "gte": true, "lt": true, "lte": true,
-	"crosses_above": true, "crosses_below": true,
 }
 
 // Node is a parsed condition tree: all, any, or a comparison.
@@ -29,7 +24,7 @@ type Node struct {
 }
 
 type Operand struct {
-	Kind      string // value | price | indicator | field | news
+	Kind      string // registry name: value | price | indicator | field | news
 	Value     float64
 	Indicator *Indicator
 	Field     string
@@ -39,7 +34,7 @@ type Indicator struct {
 	Name       string
 	Interval   string
 	TimePeriod int
-	// Extra params preserved for API calls (optional).
+	// Extra params forwarded to Twelve Data indicator endpoints (e.g. sd for bbands).
 	Extra map[string]any
 }
 
@@ -114,10 +109,10 @@ func parseNode(m map[string]any) (*Node, error) {
 	}
 	op, ok := opRaw.(string)
 	if !ok || op == "" {
-		return nil, fmt.Errorf("op must be a string")
+		return nil, fmt.Errorf("op must be a string; expected one of: %s", expectedOps())
 	}
-	if !supportedOps[op] {
-		return nil, fmt.Errorf("unknown operator %q", op)
+	if _, ok := lookupOperator(op); !ok {
+		return nil, fmt.Errorf("unknown operator %q; expected one of: %s", op, expectedOps())
 	}
 	leftMap, ok := leftRaw.(map[string]any)
 	if !ok {
@@ -143,51 +138,22 @@ func parseOperand(m map[string]any) (*Operand, error) {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	switch {
-	case hasKey(m, "value"):
-		v, err := asFloat(m["value"])
-		if err != nil {
-			return nil, fmt.Errorf("value must be a number")
+	sort.Strings(keys)
+	for _, name := range KnownOperands() {
+		if !hasKey(m, name) {
+			continue
 		}
-		return &Operand{Kind: "value", Value: v}, nil
-	case hasKey(m, "price"):
-		return &Operand{Kind: "price"}, nil
-	case hasKey(m, "indicator"):
-		indRaw, ok := m["indicator"].(map[string]any)
+		kind, ok := lookupOperand(name)
 		if !ok {
-			return nil, fmt.Errorf("indicator must be an object")
+			continue
 		}
-		ind, err := parseIndicator(indRaw)
-		if err != nil {
-			return nil, err
-		}
-		return &Operand{Kind: "indicator", Indicator: ind}, nil
-	case hasKey(m, "field"):
-		f, ok := m["field"].(string)
-		if !ok || strings.TrimSpace(f) == "" {
-			return nil, fmt.Errorf("field must be a non-empty string")
-		}
-		return &Operand{Kind: "field", Field: f}, nil
-	case hasKey(m, "news"):
-		// {"news": {}} is 1 while the symbol's newest news item is being
-		// evaluated and 0 otherwise, so {"left":{"news":{}},"op":"gt","right":{"value":0}}
-		// fires once per news item.
-		params, ok := m["news"].(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf(`news must be an empty object: {"news": {}}`)
-		}
-		if len(params) > 0 {
-			return nil, fmt.Errorf(`news takes no parameters: use {"news": {}}`)
-		}
-		return &Operand{Kind: "news"}, nil
-	default:
-		if len(keys) == 0 {
-			return nil, fmt.Errorf("unknown operand")
-		}
-		return nil, fmt.Errorf("unknown operand %q", keys[0])
+		return kind.Parse(m)
 	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("unknown operand; expected one of: %s", expectedOperands())
+	}
+	return nil, fmt.Errorf("unknown operand %q; expected one of: %s", keys[0], expectedOperands())
 }
-
 func parseIndicator(m map[string]any) (*Indicator, error) {
 	name, _ := m["name"].(string)
 	if name == "" {
@@ -198,7 +164,7 @@ func parseIndicator(m map[string]any) (*Indicator, error) {
 		return nil, fmt.Errorf("indicator.interval is required")
 	}
 	if !supportedIntervals[interval] {
-		return nil, fmt.Errorf("unsupported interval %q", interval)
+		return nil, fmt.Errorf("unsupported interval %q; expected one of: %s", interval, expectedIntervals())
 	}
 	tp := 0
 	if v, ok := m["time_period"]; ok {

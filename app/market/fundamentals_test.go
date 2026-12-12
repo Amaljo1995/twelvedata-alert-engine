@@ -104,8 +104,12 @@ func TestTTLCacheSkipsNonCacheable(t *testing.T) {
 		loads++
 		return nil, false, nil
 	}
-	c.GetOrLoad(context.Background(), "k", load)
-	c.GetOrLoad(context.Background(), "k", load)
+	if _, err := c.GetOrLoad(context.Background(), "k", load); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetOrLoad(context.Background(), "k", load); err != nil {
+		t.Fatal(err)
+	}
 	if loads != 2 {
 		t.Fatalf("non-cacheable result must not be kept, loads=%d", loads)
 	}
@@ -141,7 +145,9 @@ func TestTTLCacheCoalescesConcurrentLoads(t *testing.T) {
 func TestTTLCacheBoundsEntries(t *testing.T) {
 	c := NewTTLCache(time.Hour, 2)
 	for _, k := range []string{"a", "b", "c"} {
-		c.GetOrLoad(context.Background(), k, func(context.Context) (any, bool, error) { return k, true, nil })
+		if _, err := c.GetOrLoad(context.Background(), k, func(context.Context) (any, bool, error) { return k, true, nil }); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if n := c.Stats().Entries; n != 2 {
 		t.Fatalf("want 2 entries, got %d", n)

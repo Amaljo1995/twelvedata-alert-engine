@@ -5,8 +5,10 @@ info:
   description: |
     Alert engine API. Rules use nested all/any/comparison conditions.
     Operators: gt, gte, lt, lte, crosses_above, crosses_below.
-    Operands: value, price, indicator, field.
+    Operands: value, price, indicator, field, news.
     Supported indicator intervals: 1min, 5min, 1h, 1day.
+    400 responses use {"error":"<field path>: <what to fix>"}.
+    OpenAPI is always at GET /openapi.yaml.
 paths:
   /users/{user_id}/rules:
     get:
@@ -159,6 +161,23 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /metrics:
+    get:
+      summary: Latency percentiles and registered operators/operands/sources
+      responses:
+        "200":
+          description: Engine metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  latency:
+                    type: object
+                    properties:
+                      samples: { type: integer }
+                      p50_ms: { type: number }
+                      p99_ms: { type: number }
   /healthz:
     get:
       summary: Health check
