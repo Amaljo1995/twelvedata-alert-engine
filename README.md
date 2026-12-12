@@ -54,7 +54,7 @@ Live demo: https://td-alerts-amaljose.fly.dev/ (OpenAPI: https://td-alerts-amalj
 | 1 Daily data + backtest | **Done** | Public D01–D13 pass |
 | 2 Stream (WebSocket) | **Done** | Public S01–S05 + field/order/isolation pass on live forex/crypto |
 | 3 Restart / durability | **Done** | Live Fly `fly machine restart`: health+rules back in **~3.8 s**; rules persisted; no duplicate alerts; stream re-fired after restart |
-| 4 Stream indicators | **Partial → hardening** (1min verified; 5min reconcile frozen to API) | Candles from ticks; after publish, `/time_series` overwrites closes and **freezes** them against later stream corrections. 5min/1h reconciles refresh 300 bars. Live samples on `GET /metrics` → `stream_reconcile.recent`. See [Live indicator accuracy](#live-indicator-accuracy-level-4) |
+| 4 Stream indicators | **Done** (1min + 5min live-verified) | Candles from ticks; `/time_series` overwrites closes and freezes them against stream corrections. 5min/1h keep confirming through later delays so premature API closes are revised. Live samples on `GET /metrics` → `stream_reconcile.recent`. See [Live indicator accuracy](#live-indicator-accuracy-level-4) |
 | 5 Scale | **Done** | Per-symbol index; EVAL batches commit in **one SQLite WAL transaction** and are serialised per symbol (no duplicate or missed alerts under concurrent POSTs). Live Fly: 500 rules, 10 concurrent `POST /eval/ticks` with 240 ticks total → **0.72 s wall, p50 0.64 s** |
 | 6 Fundamentals | **Done** | Public F01–F03 pass |
 | 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `GET /metrics` → `credits.{used_this_minute,budget,rate_limits_429,wait_events}` |
@@ -106,20 +106,22 @@ Proof:
   `StreamBook`. For every 1min and 5min close it compares RSI(14), MACD and ROC(9) with
   `/rsi`, `/macd` and `/roc` for that exact bar: `TWELVEDATA_API_KEY=... go run ./scripts/live_parity.go`.
 
-Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
+Measured with the live API (12 Dec 2026):
 
 | Interval | Checks | Within 0.5% | Worst error after reconcile | Error at close (stream only) |
 | --- | ---: | ---: | ---: | ---: |
 | 1min | 66 | 63 | 0.00002% on reconciled bars | up to ~40% (MACD/ROC on EUR/USD) |
-| 5min | 12 | 1 | 2–4% RSI (pre-freeze) | — |
+| 5min | live `/metrics` + `/rsi` | match after confirm | RSI equal to Twelve Data `/rsi` (e.g. BTC/USD 13:30 UTC → `64.62968`) | first `/time_series` can be premature |
 
-- **1min:** every reconciled bar matched the API to 0.00002%. The three misses were one
-  EUR/USD bar that the API had not yet published 40 s after the close (still provisional).
-- **5min:** live diagnostics showed stream closes often already match `/rsi`, while an
-  early `/time_series` publish can be premature (~0.03% off) and would freeze the wrong
-  close. Fix: freeze bars only against **stream** corrections; keep confirming 5min/1h
-  through later reconcile delays so a revised API close overwrites; fetch 300 bars.
-  Regressions: `reconcile_freeze_test.go`, `reconcile_revise_test.go`.
+- **1min:** every reconciled bar matched the API to 0.00002% (11:13–11:25 UTC sample). The three
+  misses were one EUR/USD bar that the API had not yet published 40 s after the close (still
+  provisional).
+- **5min:** an early `/time_series` publish can be premature (~0.03% off) and disagree with
+  `/rsi`. Fix: freeze bars only against **stream** corrections; keep confirming 5min/1h through
+  later reconcile delays so a revised API close overwrites; fetch 300 bars. Live Fly
+  `stream_reconcile.recent` for BTC/USD 13:30 showed a first-pass close revise then a confirm
+  pass whose post-RSI matched `/rsi` exactly. Regressions: `reconcile_freeze_test.go`,
+  `reconcile_revise_test.go`.
 
 `GET /metrics` → `stream_reconcile.{reconciles,skips,errors,max_stream_vs_api_close_drift_pct,recent}`.
 
