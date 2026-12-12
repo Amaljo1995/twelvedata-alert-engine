@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/alert"
+	"github.com/amal-jose/hackathon-alert-engine/app/market"
 )
 
 type writeBufKey struct{}
@@ -20,6 +21,7 @@ type writeBuf struct {
 	stateOrd []string                   // keys in first-seen order
 	evals    map[string]bufferedEval
 	alertIDs map[string]int
+	candles  map[string]market.EvalDelta // EVAL symbol -> candle changes
 }
 
 type bufferedEval struct {
@@ -94,5 +96,17 @@ func (b *writeBuf) getState(ruleID, symbol string) (alert.FireState, bool) {
 func (b *writeBuf) addEval(symbol string, ts time.Time, price float64) {
 	b.mu.Lock()
 	b.evals[symbol] = bufferedEval{symbol: symbol, ts: ts, price: price}
+	b.mu.Unlock()
+}
+
+func (b *writeBuf) addCandles(symbol string, d market.EvalDelta) {
+	if len(d.Bars) == 0 && len(d.Builders) == 0 && len(d.KeepFrom) == 0 {
+		return
+	}
+	b.mu.Lock()
+	if b.candles == nil {
+		b.candles = map[string]market.EvalDelta{}
+	}
+	b.candles[symbol] = d
 	b.mu.Unlock()
 }

@@ -71,6 +71,25 @@ CREATE TABLE IF NOT EXISTS eval_ticks (
   last_ts TEXT NOT NULL,
   last_price REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS eval_candles (
+  symbol TEXT NOT NULL,
+  interval TEXT NOT NULL,
+  start_unix INTEGER NOT NULL,
+  close REAL NOT NULL,
+  PRIMARY KEY (symbol, interval, start_unix)
+);
+
+CREATE TABLE IF NOT EXISTS eval_builders (
+  symbol TEXT NOT NULL,
+  interval TEXT NOT NULL,
+  start_unix INTEGER NOT NULL,
+  open REAL NOT NULL,
+  high REAL NOT NULL,
+  low REAL NOT NULL,
+  close REAL NOT NULL,
+  PRIMARY KEY (symbol, interval)
+);
 `)
 	return err
 }

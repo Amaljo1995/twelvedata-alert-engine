@@ -46,10 +46,12 @@ type Service struct {
 	alerts    *alert.Repository
 	fireState *alert.FireStateRepo
 	evalTicks *alert.EvalTickRepo
-	market    *market.Client
-	book      *market.StreamBook
-	latency   *LatencyTracker
-	log       *slog.Logger
+	// evalCandles persists EVAL: candle history; nil without a database.
+	evalCandles *alert.EvalCandleRepo
+	market      *market.Client
+	book        *market.StreamBook
+	latency     *LatencyTracker
+	log         *slog.Logger
 
 	subCh chan struct{}
 
@@ -65,16 +67,21 @@ func NewService(
 	marketClient *market.Client,
 	log *slog.Logger,
 ) *Service {
+	var evalCandles *alert.EvalCandleRepo
+	if alerts != nil && alerts.DB() != nil {
+		evalCandles = alert.NewEvalCandleRepo(alerts.DB())
+	}
 	return &Service{
-		rules:     rules,
-		alerts:    alerts,
-		fireState: fireState,
-		evalTicks: evalTicks,
-		market:    marketClient,
-		book:      market.NewStreamBook(marketClient, log),
-		latency:   NewLatencyTracker(),
-		log:       log,
-		subCh:     make(chan struct{}, 1),
+		evalCandles: evalCandles,
+		rules:       rules,
+		alerts:      alerts,
+		fireState:   fireState,
+		evalTicks:   evalTicks,
+		market:      marketClient,
+		book:        market.NewStreamBook(marketClient, log),
+		latency:     NewLatencyTracker(),
+		log:         log,
+		subCh:       make(chan struct{}, 1),
 	}
 }
 
@@ -121,6 +128,9 @@ func (s *Service) ProcessTick(ctx context.Context, tick Tick) error {
 				inds = append(inds, ind)
 			})
 		}
+		if err := s.restoreEvalCandles(ctx, tick.Symbol); err != nil {
+			return err
+		}
 		if len(inds) > 0 {
 			s.book.EnsureIndicators(tick.Symbol, inds)
 			if err := s.book.WarmFromAPI(ctx, tick.Symbol); err != nil {
@@ -150,6 +160,31 @@ func (s *Service) ProcessTick(ctx context.Context, tick Tick) error {
 			s.log.Error("rule eval failed", "rule_id", r.RuleID, "err", err)
 		}
 	}
+	return nil
+}
+
+// restoreEvalCandles loads an EVAL symbol's stored candles the first time the
+// process sees it, so its indicators carry on after a restart instead of
+// warming up again (EVAL symbols have no API history).
+func (s *Service) restoreEvalCandles(ctx context.Context, symbol string) error {
+	if s.evalCandles == nil || !strings.HasPrefix(symbol, "EVAL:") || !s.book.NeedsEvalRestore(symbol) {
+		return nil
+	}
+	bars, builders, err := s.evalCandles.Load(ctx, symbol)
+	if err != nil {
+		return fmt.Errorf("load eval candles: %w", err)
+	}
+	pbars := make([]market.PersistedBar, len(bars))
+	for i, b := range bars {
+		pbars[i] = market.PersistedBar{Interval: b.Interval, Start: b.Start, Close: b.Close}
+	}
+	pbuilders := make([]market.PersistedBuilder, len(builders))
+	for i, b := range builders {
+		pbuilders[i] = market.PersistedBuilder{
+			Interval: b.Interval, Start: b.Start, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close,
+		}
+	}
+	s.book.RestoreEval(symbol, pbars, pbuilders)
 	return nil
 }
 
@@ -532,7 +567,7 @@ func (s *Service) lockEvalSymbols(ticks []Tick) func() {
 	}
 }
 
-func (s *Service) ApplyEvalTicks(ctx context.Context, ticks []Tick) (int, error) {
+func (s *Service) ApplyEvalTicks(ctx context.Context, ticks []Tick) (n int, err error) {
 	if err := validateEvalTickShape(ticks); err != nil {
 		return 0, err
 	}
@@ -541,6 +576,13 @@ func (s *Service) ApplyEvalTicks(ctx context.Context, ticks []Tick) (int, error)
 	if err := s.validateEvalTickOrder(ctx, ticks); err != nil {
 		return 0, err
 	}
+	defer func() {
+		if err != nil && s.book != nil {
+			for _, t := range ticks {
+				s.book.ForgetEval(t.Symbol)
+			}
+		}
+	}()
 	received := time.Now().UTC()
 	for i := range ticks {
 		if ticks[i].ReceivedAt.IsZero() {
@@ -555,6 +597,11 @@ func (s *Service) ApplyEvalTicks(ctx context.Context, ticks []Tick) (int, error)
 			return 0, err
 		}
 		buf.addEval(t.Symbol, t.Timestamp, t.Price)
+	}
+	if s.evalCandles != nil && s.book != nil {
+		for sym := range buf.evals {
+			buf.addCandles(sym, s.book.DrainEvalDelta(sym))
+		}
 	}
 	if err := s.flushWriteBuf(ctx, buf); err != nil {
 		return 0, err
@@ -608,6 +655,9 @@ func (s *Service) flushWriteBufOnce(ctx context.Context, buf *writeBuf) error {
 			return err
 		}
 	}
+	if err := s.saveEvalCandles(txCtx, buf); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -617,4 +667,26 @@ func isSQLiteBusy(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
+}
+
+func (s *Service) saveEvalCandles(ctx context.Context, buf *writeBuf) error {
+	for sym, d := range buf.candles {
+		for _, b := range d.Bars {
+			if err := s.evalCandles.SaveBar(ctx, sym, alert.StoredBar{Interval: b.Interval, Start: b.Start, Close: b.Close}); err != nil {
+				return err
+			}
+		}
+		for interval, from := range d.KeepFrom {
+			if err := s.evalCandles.PruneBefore(ctx, sym, interval, from); err != nil {
+				return err
+			}
+		}
+		for _, b := range d.Builders {
+			sb := alert.StoredBuilder{Interval: b.Interval, Start: b.Start, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close}
+			if err := s.evalCandles.PutBuilder(ctx, sym, sb); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

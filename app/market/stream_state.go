@@ -54,6 +54,34 @@ type symbolState struct {
 	lastTS   time.Time
 	lastPx   float64
 	lastUsed time.Time
+
+	// EVAL persistence: restored is set once the stored history was loaded;
+	// pending/dirty collect what the next batch commit must write.
+	restored bool
+	pending  []PersistedBar
+	dirty    map[string]bool
+}
+
+// PersistedBar is a closed candle of a persisted (EVAL) symbol.
+type PersistedBar struct {
+	Interval string
+	Start    time.Time
+	Close    float64
+}
+
+// PersistedBuilder is the forming candle of one interval.
+type PersistedBuilder struct {
+	Interval               string
+	Start                  time.Time
+	Open, High, Low, Close float64
+}
+
+// EvalDelta is what changed for a symbol since the last drain. KeepFrom holds,
+// per interval, the oldest bar still in memory once history hit its cap.
+type EvalDelta struct {
+	Bars     []PersistedBar
+	Builders []PersistedBuilder
+	KeepFrom map[string]time.Time
 }
 
 type indicatorSpec struct {
@@ -147,8 +175,8 @@ func (b *StreamBook) evictColdLocked() {
 	var oldestTS time.Time
 	first := true
 	for sym, st := range b.symbols {
-		if st.warming {
-			continue
+		if st.warming || len(st.pending) > 0 || len(st.dirty) > 0 {
+			continue // undrained EVAL changes would be lost
 		}
 		if first || st.lastUsed.Before(oldestTS) {
 			oldest, oldestTS, first = sym, st.lastUsed, false
@@ -240,16 +268,100 @@ func (b *StreamBook) OnTick(_ context.Context, symbol string, price float64, ts 
 			continue
 		}
 		c, ok := builder.Add(price, ts)
+		if st.restored {
+			st.dirty[builder.Interval] = true
+		}
 		if !ok || c == nil {
 			continue
 		}
 		st.history[c.Interval] = appendBar(st.history[c.Interval], bar{start: c.Start, close: c.Close})
+		if st.restored {
+			st.pending = append(st.pending, PersistedBar{Interval: c.Interval, Start: c.Start, Close: c.Close})
+		}
 		b.recomputeLocked(st, c.Interval)
 		if b.liveAPI(symbol) {
 			b.scheduleReconcile(symbol, c.Interval, c.Start, c.Close)
 		}
 	}
 	return b.snapshotLocked(st)
+}
+
+// NeedsEvalRestore reports whether the symbol's stored candles still have to
+// be loaded in this process (first touch after start, or after eviction).
+func (b *StreamBook) NeedsEvalRestore(symbol string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.getLocked(symbol).restored
+}
+
+// RestoreEval seeds a symbol from stored candles and turns on change tracking.
+func (b *StreamBook) RestoreEval(symbol string, bars []PersistedBar, builders []PersistedBuilder) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := b.getLocked(symbol)
+	for _, pb := range bars {
+		st.history[pb.Interval] = appendBar(st.history[pb.Interval], bar{start: pb.Start, close: pb.Close})
+	}
+	for _, pb := range builders {
+		cb, ok := st.builders[pb.Interval]
+		if !ok {
+			cb = NewCandleBuilder(pb.Interval)
+			st.builders[pb.Interval] = cb
+		}
+		if cb.has {
+			continue
+		}
+		cb.start, cb.open, cb.high, cb.low, cb.close, cb.has = pb.Start, pb.Open, pb.High, pb.Low, pb.Close, true
+	}
+	for interval := range st.history {
+		b.recomputeLocked(st, interval)
+	}
+	st.restored = true
+	st.dirty = map[string]bool{}
+}
+
+// ForgetEval drops a symbol's in-memory state so the next tick reloads it from
+// storage (used when a batch fails after its ticks were applied in memory).
+func (b *StreamBook) ForgetEval(symbol string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	delete(b.symbols, symbol)
+	b.mu.Unlock()
+}
+
+// DrainEvalDelta returns and clears the symbol's unsaved candle changes.
+func (b *StreamBook) DrainEvalDelta(symbol string) EvalDelta {
+	var d EvalDelta
+	if b == nil {
+		return d
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st, ok := b.symbols[symbol]
+	if !ok || !st.restored {
+		return d
+	}
+	d.Bars, st.pending = st.pending, nil
+	for interval := range st.dirty {
+		if cb, ok := st.builders[interval]; ok && cb.has {
+			d.Builders = append(d.Builders, PersistedBuilder{
+				Interval: interval, Start: cb.start, Open: cb.open, High: cb.high, Low: cb.low, Close: cb.close,
+			})
+		}
+		if h := st.history[interval]; len(h) >= maxHistoryBars {
+			if d.KeepFrom == nil {
+				d.KeepFrom = map[string]time.Time{}
+			}
+			d.KeepFrom[interval] = h[0].start
+		}
+	}
+	st.dirty = map[string]bool{}
+	return d
 }
 
 // correctClosedLocked applies a late price for an already-closed candle as a
@@ -260,6 +372,9 @@ func (b *StreamBook) correctClosedLocked(st *symbolState, interval string, start
 		if hist[i].start.Equal(start) {
 			hist[i].close = price
 			b.recomputeLocked(st, interval)
+			if st.restored {
+				st.pending = append(st.pending, PersistedBar{Interval: interval, Start: start, Close: price})
+			}
 			return
 		}
 		if hist[i].start.Before(start) {
