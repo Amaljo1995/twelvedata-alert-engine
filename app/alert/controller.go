@@ -44,7 +44,7 @@ func (c *Controller) list(ctx *gin.Context) {
 	}
 	alerts, err := c.repo.ListSince(ctx.Request.Context(), userID, since)
 	if err != nil {
-		httpx.Error(ctx, http.StatusInternalServerError, err.Error())
+		httpx.Internal(ctx, "list alerts", err)
 		return
 	}
 	out := make([]Alert, 0, len(alerts))

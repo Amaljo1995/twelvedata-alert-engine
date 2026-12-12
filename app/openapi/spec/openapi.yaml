@@ -7,7 +7,9 @@ info:
     Operators: gt, gte, lt, lte, crosses_above, crosses_below.
     Operands: value, price, indicator, field, news.
     Supported indicator intervals: 1min, 5min, 1h, 1day.
-    400 responses use {"error":"<field path>: <what to fix>"}.
+    400 responses use {"error":"<field path>: <what to fix>"}. Bodies over
+    1 MiB return 413. Server faults return 500 and market-data provider
+    failures return 502, both with a generic message and no internal details.
     OpenAPI is always at GET /openapi.yaml.
 paths:
   /users/{user_id}/rules:
@@ -55,6 +57,16 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Body larger than 1 MiB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Internal error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /users/{user_id}/rules/{rule_id}:
     delete:
       summary: Delete a rule
@@ -88,7 +100,8 @@ paths:
           schema: { type: string }
         - in: query
           name: days
-          schema: { type: integer, default: 30 }
+          description: Trading days to replay; outside 1-5000 or not an integer returns 400 naming "days"
+          schema: { type: integer, default: 30, minimum: 1, maximum: 5000 }
       responses:
         "200":
           description: Backtest alerts
@@ -100,6 +113,21 @@ paths:
                   alerts:
                     type: array
                     items: { $ref: "#/components/schemas/BacktestAlert" }
+        "400":
+          description: Invalid days
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Rule not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: Market data provider unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /users/{user_id}/alerts:
     get:
       summary: List alerts
@@ -134,7 +162,10 @@ paths:
       description: |
         Public endpoint. Call with Content-Type application/json only;
         no Authorization header. Each tick price must be > 0; timestamps
-        must be RFC3339. Batches are applied in one SQLite transaction.
+        must be RFC3339 and later than the symbol's previous tick. Symbols
+        start with EVAL: and are at most 64 characters. Concurrent batches
+        sharing a symbol are serialised; batches are applied in one SQLite
+        transaction.
       requestBody:
         required: true
         content:
@@ -148,7 +179,7 @@ paths:
                     type: object
                     required: [symbol, price, timestamp]
                     properties:
-                      symbol: { type: string }
+                      symbol: { type: string, maxLength: 64 }
                       price: { type: number, exclusiveMinimum: 0 }
                       timestamp: { type: string, format: date-time }
       responses:
@@ -162,6 +193,16 @@ paths:
                   accepted: { type: integer }
         "400":
           description: Rejected (all-or-nothing); error names the field (e.g. ticks[0].price)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Body larger than 1 MiB
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Internal error
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -210,10 +251,12 @@ components:
       type: object
       required: [name, symbols, condition]
       properties:
-        name: { type: string }
+        name: { type: string, minLength: 1, maxLength: 256 }
         symbols:
           type: array
-          items: { type: string }
+          minItems: 1
+          maxItems: 200
+          items: { type: string, minLength: 1, maxLength: 64, description: "No whitespace or control characters" }
         condition: { $ref: "#/components/schemas/Condition" }
     Rule:
       type: object
@@ -231,6 +274,7 @@ components:
         (price|value|indicator|field|news). Indicator names: sma, ema, rsi,
         macd, bbands, roc. time_period must be a positive integer when required.
         Wrong JSON types and unknown fields return 400 naming the field.
+        Trees may nest at most 64 levels and each all/any holds at most 500 entries.
       type: object
       additionalProperties: true
     Alert:

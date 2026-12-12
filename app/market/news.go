@@ -42,7 +42,7 @@ func (c *Client) LatestNews(ctx context.Context, symbol string, limit int) ([]Ne
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			c.waitNextMinute()
+			c.waitNextMinuteContext(ctx)
 			continue
 		}
 		return parseNews(raw)

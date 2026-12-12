@@ -52,10 +52,20 @@ func ParseCondition(raw json.RawMessage) (*Node, error) {
 	if !ok {
 		return nil, fmt.Errorf("condition must be an object")
 	}
-	return parseNode(m)
+	return parseNode(m, 1)
 }
 
-func parseNode(m map[string]any) (*Node, error) {
+// Bounds on condition trees: generous for real rules, but they stop one request
+// from making every tick evaluate a huge or deeply recursive tree.
+const (
+	MaxDepth      = 64
+	MaxGroupWidth = 500
+)
+
+func parseNode(m map[string]any, depth int) (*Node, error) {
+	if depth > MaxDepth {
+		return nil, fmt.Errorf("condition: nesting deeper than %d levels", MaxDepth)
+	}
 	_, hasAll := m["all"]
 	_, hasAny := m["any"]
 	if hasAll && hasAny {
@@ -66,13 +76,16 @@ func parseNode(m map[string]any) (*Node, error) {
 		if !ok || len(arr) == 0 {
 			return nil, fmt.Errorf("all must be a non-empty array")
 		}
+		if len(arr) > MaxGroupWidth {
+			return nil, fmt.Errorf("all: at most %d entries allowed; got %d", MaxGroupWidth, len(arr))
+		}
 		n := &Node{}
 		for i, item := range arr {
 			child, ok := item.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("all[%d] must be an object", i)
 			}
-			cn, err := parseNode(child)
+			cn, err := parseNode(child, depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("all[%d]: %w", i, err)
 			}
@@ -85,13 +98,16 @@ func parseNode(m map[string]any) (*Node, error) {
 		if !ok || len(arr) == 0 {
 			return nil, fmt.Errorf("any must be a non-empty array")
 		}
+		if len(arr) > MaxGroupWidth {
+			return nil, fmt.Errorf("any: at most %d entries allowed; got %d", MaxGroupWidth, len(arr))
+		}
 		n := &Node{}
 		for i, item := range arr {
 			child, ok := item.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("any[%d] must be an object", i)
 			}
-			cn, err := parseNode(child)
+			cn, err := parseNode(child, depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("any[%d]: %w", i, err)
 			}

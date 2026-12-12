@@ -5,8 +5,18 @@ import (
 	"crypto/rand"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/condition"
+	"github.com/amal-jose/hackathon-alert-engine/internal/apperr"
+)
+
+// Caps keep one unauthenticated request from subscribing thousands of symbols
+// (each costs warm-up credits) while staying well above realistic rules.
+const (
+	MaxSymbolsPerRule = 200
+	MaxSymbolLen      = 64
+	MaxNameLen        = 256
 )
 
 type SymbolNotifier interface {
@@ -24,18 +34,30 @@ func NewService(repo *Repository, notifier SymbolNotifier) *Service {
 
 func (s *Service) Create(ctx context.Context, userID string, req CreateRequest) (CreateResponse, error) {
 	if strings.TrimSpace(req.Name) == "" {
-		return CreateResponse{}, fmt.Errorf("name: required non-empty string")
+		return CreateResponse{}, apperr.Invalid("name: required non-empty string")
+	}
+	if len(req.Name) > MaxNameLen {
+		return CreateResponse{}, apperr.Invalid("name: must be at most %d characters", MaxNameLen)
 	}
 	if len(req.Symbols) == 0 {
-		return CreateResponse{}, fmt.Errorf("symbols must be a non-empty array")
+		return CreateResponse{}, apperr.Invalid("symbols must be a non-empty array")
+	}
+	if len(req.Symbols) > MaxSymbolsPerRule {
+		return CreateResponse{}, apperr.Invalid("symbols: at most %d allowed; got %d", MaxSymbolsPerRule, len(req.Symbols))
 	}
 	for i, sym := range req.Symbols {
 		if strings.TrimSpace(sym) == "" {
-			return CreateResponse{}, fmt.Errorf("symbols[%d]: expected non-empty string", i)
+			return CreateResponse{}, apperr.Invalid("symbols[%d]: expected non-empty string", i)
+		}
+		if len(sym) > MaxSymbolLen {
+			return CreateResponse{}, apperr.Invalid("symbols[%d]: must be at most %d characters", i, MaxSymbolLen)
+		}
+		if strings.ContainsFunc(sym, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return CreateResponse{}, apperr.Invalid("symbols[%d]: must not contain whitespace or control characters", i)
 		}
 	}
 	if _, err := condition.ParseCondition(req.Condition); err != nil {
-		return CreateResponse{}, fmt.Errorf("condition: %w", err)
+		return CreateResponse{}, apperr.Invalid("condition: %v", err)
 	}
 	id := newID()
 	rule := Rule{

@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/alert"
 	"github.com/amal-jose/hackathon-alert-engine/app/condition"
 	"github.com/amal-jose/hackathon-alert-engine/app/market"
+	"github.com/amal-jose/hackathon-alert-engine/internal/apperr"
 	"github.com/amal-jose/hackathon-alert-engine/internal/store"
 )
 
@@ -46,6 +49,8 @@ type Service struct {
 	log       *slog.Logger
 
 	subCh chan struct{}
+
+	evalLocks sync.Map // EVAL symbol -> *sync.Mutex
 }
 
 func NewService(
@@ -425,23 +430,30 @@ func normalizeDate(s string) string {
 	return s
 }
 
+// MaxEvalSymbolLen bounds EVAL symbols, which each get a persisted eval_ticks row.
+const MaxEvalSymbolLen = 64
+
 func (s *Service) ValidateEvalTicks(ctx context.Context, ticks []Tick) error {
+	if err := validateEvalTickShape(ticks); err != nil {
+		return err
+	}
+	return s.validateEvalTickOrder(ctx, ticks)
+}
+
+func validateEvalTickShape(ticks []Tick) error {
 	last := map[string]time.Time{}
 	for i, t := range ticks {
 		if !strings.HasPrefix(t.Symbol, "EVAL:") {
-			return fmt.Errorf("ticks[%d].symbol: %q must start with EVAL:", i, t.Symbol)
+			return apperr.Invalid("ticks[%d].symbol: %q must start with EVAL:", i, t.Symbol)
+		}
+		if len(t.Symbol) > MaxEvalSymbolLen {
+			return apperr.Invalid("ticks[%d].symbol: must be at most %d characters", i, MaxEvalSymbolLen)
 		}
 		if t.Price <= 0 {
-			return fmt.Errorf("ticks[%d].price: must be a positive number", i)
+			return apperr.Invalid("ticks[%d].price: must be a positive number", i)
 		}
 		if prev, ok := last[t.Symbol]; ok && !t.Timestamp.After(prev) {
-			return fmt.Errorf("ticks[%d].timestamp: %s is before the previous tick",
-				i, formatTS(t.Timestamp))
-		}
-		if stored, _, ok, err := s.evalTicks.Last(ctx, t.Symbol); err != nil {
-			return err
-		} else if ok && !t.Timestamp.After(stored) {
-			return fmt.Errorf("ticks[%d].timestamp: %s is before the previous tick",
+			return apperr.Invalid("ticks[%d].timestamp: %s is before the previous tick",
 				i, formatTS(t.Timestamp))
 		}
 		last[t.Symbol] = t.Timestamp
@@ -449,8 +461,57 @@ func (s *Service) ValidateEvalTicks(ctx context.Context, ticks []Tick) error {
 	return nil
 }
 
+func (s *Service) validateEvalTickOrder(ctx context.Context, ticks []Tick) error {
+	checked := map[string]bool{}
+	for i, t := range ticks {
+		if checked[t.Symbol] {
+			continue
+		}
+		checked[t.Symbol] = true
+		if stored, _, ok, err := s.evalTicks.Last(ctx, t.Symbol); err != nil {
+			return err
+		} else if ok && !t.Timestamp.After(stored) {
+			return apperr.Invalid("ticks[%d].timestamp: %s is before the previous tick",
+				i, formatTS(t.Timestamp))
+		}
+	}
+	return nil
+}
+
+// lockEvalSymbols serialises concurrent batches that share a symbol, so the
+// order check, fire-state read and commit are atomic per symbol. Locks are
+// taken in sorted order to avoid deadlock between overlapping batches.
+func (s *Service) lockEvalSymbols(ticks []Tick) func() {
+	seen := map[string]bool{}
+	syms := make([]string, 0, 4)
+	for _, t := range ticks {
+		if !seen[t.Symbol] {
+			seen[t.Symbol] = true
+			syms = append(syms, t.Symbol)
+		}
+	}
+	sort.Strings(syms)
+	locks := make([]*sync.Mutex, 0, len(syms))
+	for _, sym := range syms {
+		v, _ := s.evalLocks.LoadOrStore(sym, &sync.Mutex{})
+		mu := v.(*sync.Mutex)
+		mu.Lock()
+		locks = append(locks, mu)
+	}
+	return func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].Unlock()
+		}
+	}
+}
+
 func (s *Service) ApplyEvalTicks(ctx context.Context, ticks []Tick) (int, error) {
-	if err := s.ValidateEvalTicks(ctx, ticks); err != nil {
+	if err := validateEvalTickShape(ticks); err != nil {
+		return 0, err
+	}
+	unlock := s.lockEvalSymbols(ticks)
+	defer unlock()
+	if err := s.validateEvalTickOrder(ctx, ticks); err != nil {
 		return 0, err
 	}
 	received := time.Now().UTC()

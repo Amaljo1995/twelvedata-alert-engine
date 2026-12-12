@@ -3,6 +3,7 @@ package market
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -126,7 +127,7 @@ func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string
 			if c.credits != nil {
 				c.credits.NoteRateLimit()
 			}
-			c.waitNextMinute()
+			c.waitNextMinuteContext(ctx)
 			continue
 		}
 		return parseSeries(raw)
@@ -157,7 +158,7 @@ func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval s
 			if c.credits != nil {
 				c.credits.NoteRateLimit()
 			}
-			c.waitNextMinute()
+			c.waitNextMinuteContext(ctx)
 			continue
 		}
 		return parseSeries(raw)
@@ -171,12 +172,12 @@ func (c *Client) getJSON(ctx context.Context, rawURL string) (any, error) {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, c.redactErr(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, c.redactErr(err)
 	}
 	if resp.StatusCode == 429 {
 		return map[string]any{"code": 429}, nil
@@ -188,8 +189,30 @@ func (c *Client) getJSON(ctx context.Context, rawURL string) (any, error) {
 	return v, nil
 }
 
-func (c *Client) waitNextMinute() {
-	c.waitNextMinuteContext(context.Background())
+// RedactKey masks the apikey query parameter so a URL is safe to log or return.
+func RedactKey(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<redacted url>"
+	}
+	q := u.Query()
+	if q.Has("apikey") {
+		q.Set("apikey", "***")
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+// redactErr keeps the API key out of errors, which reach HTTP responses and logs.
+func (c *Client) redactErr(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = RedactKey(ue.URL)
+	}
+	if c.apiKey != "" && strings.Contains(err.Error(), c.apiKey) {
+		return errors.New(strings.ReplaceAll(err.Error(), c.apiKey, "***"))
+	}
+	return err
 }
 
 func (c *Client) waitNextMinuteContext(ctx context.Context) {

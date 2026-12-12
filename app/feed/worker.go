@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/engine"
+	"github.com/amal-jose/hackathon-alert-engine/app/market"
 	"github.com/amal-jose/hackathon-alert-engine/app/rule"
 	"github.com/gorilla/websocket"
 )
@@ -123,7 +124,7 @@ func (w *Worker) session(ctx context.Context) error {
 	w.mu.Unlock()
 	// Cold start / reconnect: re-warm indicators from REST so RSI/MACD match API.
 	w.engine.InvalidateIndicatorWarm()
-	w.log.Info("websocket connected", "url", stripKey(w.feedURL))
+	w.log.Info("websocket connected", "url", market.RedactKey(w.feedURL))
 
 	if err := w.resync(ctx, conn); err != nil {
 		return err
@@ -167,19 +168,6 @@ func (w *Worker) session(ctx context.Context) error {
 			}
 		}
 	}
-}
-
-func stripKey(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "wss://..."
-	}
-	q := u.Query()
-	if q.Has("apikey") {
-		q.Set("apikey", "***")
-		u.RawQuery = q.Encode()
-	}
-	return u.String()
 }
 
 func (w *Worker) resync(ctx context.Context, conn *websocket.Conn) error {

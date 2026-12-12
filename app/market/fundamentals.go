@@ -107,7 +107,7 @@ func (c *Client) fetchFundamentals(ctx context.Context, endpoint, symbol string)
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
 			}
-			c.waitNextMinute()
+			c.waitNextMinuteContext(ctx)
 			continue
 		}
 		if m, ok := raw.(map[string]any); ok {
