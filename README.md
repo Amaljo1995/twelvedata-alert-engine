@@ -7,7 +7,6 @@ Go alert engine for the Twelve Data hackathon: nested `all`/`any`/comparison rul
 ```bash
 # Put secrets in a gitignored .env (never commit):
 # TWELVEDATA_API_KEY=...
-# EVAL_TOKEN=...          # official morning token; use any value locally
 
 go build -o bin/alert-engine ./cmd/server
 ./bin/alert-engine serve
@@ -40,7 +39,7 @@ Deploy (Fly.io, always-on + volume for SQLite):
 
 ```bash
 fly volumes create engine_data --region ams --size 1
-fly secrets set TWELVEDATA_API_KEY=... EVAL_TOKEN=...
+fly secrets set TWELVEDATA_API_KEY=...
 fly deploy
 ```
 
@@ -147,7 +146,7 @@ Stable machine-readable schema: **`GET /openapi.yaml`** (also linked above). JSO
 - `DELETE /users/{id}/rules/{rule_id}` → `204`
 - `GET /users/{id}/alerts?since=` → `{"alerts":[...]}`
 - `GET /users/{id}/rules/{id}/backtest?days=30` → `{"alerts":[...]}`
-- `POST /eval/ticks` + `Authorization: Bearer <EVAL_TOKEN>` → `200 {"accepted":N}` after alerts are saved
+- `POST /eval/ticks` (public, no auth) → `200 {"accepted":N}` after alerts are saved
 - `GET /metrics` → latency percentiles + registered operators/operands/data sources
 - `GET /healthz` → `{"status":"ok"}`
 
@@ -178,7 +177,6 @@ No unused “future” interfaces — packages only expose layers they use (`con
 | `PORT` | Listen port |
 | `DATABASE_PATH` | SQLite path |
 | `TWELVEDATA_API_KEY` | REST + WebSocket (from `.env`, never commit) |
-| `EVAL_TOKEN` | Bearer for `/eval/ticks` |
 | `FEED_URL` | WebSocket URL |
 | `CANDLES_PATH` | Local candles JSON |
 | `CREDIT_BUDGET` | Per-minute REST budget (default 610) |

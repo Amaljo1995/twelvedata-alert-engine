@@ -17,7 +17,7 @@ lint:
 	golangci-lint run ./...
 
 run: build
-	DATABASE_PATH=./data/engine.db CANDLES_PATH=evals/public_candles.json EVAL_TOKEN=$${EVAL_TOKEN:-dev-token} PORT=8080 ./bin/alert-engine serve
+	DATABASE_PATH=./data/engine.db CANDLES_PATH=evals/public_candles.json PORT=8080 ./bin/alert-engine serve
 
 evals:
 	python3 evals/run_evals.py --url http://localhost:8080 --cases evals/public_cases.json --only validation,crud,daily,fundamentals

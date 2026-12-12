@@ -13,7 +13,6 @@ type Config struct {
 	Port             string
 	DatabasePath     string
 	TwelveDataAPIKey string
-	EvalToken        string
 	FeedURL          string
 	CandlesPath      string // optional local candles for offline/daily evals
 	LogLevel         string
@@ -66,7 +65,6 @@ func Load() Config {
 		Port:             port,
 		DatabasePath:     env("DATABASE_PATH", "data/engine.db"),
 		TwelveDataAPIKey: firstNonEmpty(os.Getenv("TWELVEDATA_API_KEY"), os.Getenv("FEED_API_KEY")),
-		EvalToken:        env("EVAL_TOKEN", ""),
 		FeedURL:          env("FEED_URL", "wss://ws.twelvedata.com/v1/quotes/price"),
 		CandlesPath:      env("CANDLES_PATH", "evals/public_candles.json"),
 		LogLevel:         env("LOG_LEVEL", "info"),

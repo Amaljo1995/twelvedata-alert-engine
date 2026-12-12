@@ -124,9 +124,10 @@ paths:
                     items: { $ref: "#/components/schemas/Alert" }
   /eval/ticks:
     post:
-      summary: Inject EVAL ticks into the live pipeline
-      security:
-        - bearerAuth: []
+      summary: Inject EVAL ticks into the live pipeline (public, no auth)
+      description: |
+        Public endpoint. Call with Content-Type application/json only;
+        no Authorization header.
       requestBody:
         required: true
         content:
@@ -156,11 +157,6 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-        "401":
-          description: Missing/invalid bearer token
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
   /metrics:
     get:
       summary: Latency percentiles and registered operators/operands/sources
@@ -185,10 +181,6 @@ paths:
         "200":
           description: OK
 components:
-  securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
   schemas:
     Error:
       type: object

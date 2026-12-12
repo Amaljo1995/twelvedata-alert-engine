@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
-	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -66,10 +65,6 @@ func main() {
 	runtime.ReadMemStats(&mem)
 	fmt.Printf("heap_alloc_mb=%.1f num_goroutine=%d\n", float64(mem.HeapAlloc)/1024/1024, runtime.NumGoroutine())
 
-	token := os.Getenv("EVAL_TOKEN")
-	if token == "" {
-		token = "dev-token"
-	}
 	tickStart := time.Now()
 	batch := make([]map[string]any, 0, 100)
 	accepted := 0
@@ -84,7 +79,6 @@ func main() {
 			payload, _ := json.Marshal(map[string]any{"ticks": batch})
 			req, _ := http.NewRequest(http.MethodPost, *base+"/eval/ticks", bytes.NewReader(payload))
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+token)
 			resp, err := client.Do(req)
 			if err == nil {
 				var out struct {
