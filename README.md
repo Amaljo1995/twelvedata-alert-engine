@@ -159,7 +159,9 @@ Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
 - 429 waits honour the request context. `golangci-lint` v2 is clean, including gosec and noctx.
 - Per-IP rate limit: 50 req/s with burst 200 (`/healthz` and `/metrics` exempt), well above
   the public eval suite.
-- Container runs as distroless `nonroot` (uid 65532); SQLite lives on the Fly volume at `/data`.
+- Distroless static image (no shell). The process runs as root so the Fly volume at
+  `/data` stays writable for SQLite WAL (a `nonroot` uid sees “readonly database” on
+  the root-owned mount).
 
 ### UI (level 9)
 
