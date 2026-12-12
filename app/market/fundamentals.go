@@ -101,6 +101,9 @@ func (c *Client) fetchFundamentals(ctx context.Context, endpoint, symbol string)
 			return nil, false, err
 		}
 		if is429(raw) {
+			if c.credits != nil {
+				c.credits.NoteRateLimit()
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
 			}

@@ -11,12 +11,14 @@ import (
 	"github.com/amal-jose/hackathon-alert-engine/app/alert"
 	"github.com/amal-jose/hackathon-alert-engine/app/condition"
 	"github.com/amal-jose/hackathon-alert-engine/app/market"
+	"github.com/amal-jose/hackathon-alert-engine/internal/store"
 )
 
 type Tick struct {
-	Symbol    string
-	Price     float64
-	Timestamp time.Time
+	Symbol     string
+	Price      float64
+	Timestamp  time.Time
+	ReceivedAt time.Time // wall clock when the tick entered the engine (latency start)
 }
 
 // Rule is the engine's view of a persisted rule.
@@ -76,18 +78,36 @@ func (s *Service) NotifySymbolsChanged() {
 	}
 }
 
+// InvalidateIndicatorWarm forces REST re-warm of stream indicators (e.g. after WS reconnect).
+func (s *Service) InvalidateIndicatorWarm() {
+	if s != nil && s.book != nil {
+		s.book.InvalidateWarm()
+	}
+}
+
+// Book exposes the stream indicator book for metrics/tests.
+func (s *Service) Book() *market.StreamBook { return s.book }
+
+// MarketClient exposes the Twelve Data client for metrics.
+func (s *Service) MarketClient() *market.Client { return s.market }
+
 func (s *Service) ProcessTick(ctx context.Context, tick Tick) error {
+	if tick.ReceivedAt.IsZero() {
+		tick.ReceivedAt = time.Now().UTC()
+	}
 	rules, err := s.rules.ListBySymbol(ctx, tick.Symbol)
 	if err != nil {
 		return err
 	}
+	parsed := make([]*condition.Node, len(rules))
 	if s.book != nil && len(rules) > 0 {
 		var inds []*condition.Indicator
-		for _, r := range rules {
+		for i, r := range rules {
 			node, err := condition.ParseCondition(r.Condition)
 			if err != nil {
 				continue
 			}
+			parsed[i] = node
 			node.WalkIndicators(func(ind *condition.Indicator) {
 				inds = append(inds, ind)
 			})
@@ -98,21 +118,35 @@ func (s *Service) ProcessTick(ctx context.Context, tick Tick) error {
 				s.log.Warn("indicator warm-up failed", "symbol", tick.Symbol, "err", err)
 			}
 		}
-		// Advance candles once per tick (even with price-only rules, keep builders warm if any).
-		_ = s.book.OnTick(tick.Symbol, tick.Price, tick.Timestamp)
+		// Advance candles once per tick; closed candles are reconciled to REST closes.
+		_ = s.book.OnTick(ctx, tick.Symbol, tick.Price, tick.Timestamp)
+	} else {
+		for i, r := range rules {
+			node, err := condition.ParseCondition(r.Condition)
+			if err != nil {
+				continue
+			}
+			parsed[i] = node
+		}
 	}
-	for _, r := range rules {
-		if err := s.evalRuleOnTick(ctx, r, tick); err != nil {
+	for i, r := range rules {
+		if parsed[i] == nil {
+			continue
+		}
+		if err := s.evalRuleOnTick(ctx, r, parsed[i], tick); err != nil {
 			s.log.Error("rule eval failed", "rule_id", r.RuleID, "err", err)
 		}
 	}
 	return nil
 }
 
-func (s *Service) evalRuleOnTick(ctx context.Context, r Rule, tick Tick) error {
-	node, err := condition.ParseCondition(r.Condition)
-	if err != nil {
-		return err
+func (s *Service) evalRuleOnTick(ctx context.Context, r Rule, node *condition.Node, tick Tick) error {
+	if node == nil {
+		var err error
+		node, err = condition.ParseCondition(r.Condition)
+		if err != nil {
+			return err
+		}
 	}
 	indVals := map[string]float64{}
 	if s.book != nil {
@@ -147,13 +181,29 @@ func (s *Service) evalRuleOnTick(ctx context.Context, r Rule, tick Tick) error {
 	if err != nil {
 		return err
 	}
-	return s.commitFire(ctx, r, tick.Symbol, tick.Timestamp, res, st)
+	return s.commitFire(ctx, r, tick, res, st)
 }
 
 func (s *Service) loadState(ctx context.Context, ruleID, symbol string) (*condition.State, error) {
-	fs, err := s.fireState.Get(ctx, ruleID, symbol)
-	if err != nil {
-		return nil, err
+	var fs alert.FireState
+	if buf := writeBufFrom(ctx); buf != nil {
+		if cached, ok := buf.getState(ruleID, symbol); ok {
+			fs = cached
+		} else {
+			var err error
+			fs, err = s.fireState.Get(ctx, ruleID, symbol)
+			if err != nil {
+				return nil, err
+			}
+			// Seed buffer so later ticks in the batch skip SQLite reads.
+			buf.putState(ruleID, symbol, fs)
+		}
+	} else {
+		var err error
+		fs, err = s.fireState.Get(ctx, ruleID, symbol)
+		if err != nil {
+			return nil, err
+		}
 	}
 	st := condition.NewState()
 	st.Fired = fs.Fired
@@ -184,13 +234,15 @@ func (s *Service) saveState(ctx context.Context, ruleID, symbol string, st *cond
 		"prev_right": st.PrevRight,
 		"has_prev":   st.HasPrev,
 	})
-	return s.fireState.Put(ctx, ruleID, symbol, alert.FireState{
-		Fired:    st.Fired,
-		PrevJSON: string(b),
-	})
+	fs := alert.FireState{Fired: st.Fired, PrevJSON: string(b)}
+	if buf := writeBufFrom(ctx); buf != nil {
+		buf.putState(ruleID, symbol, fs)
+		return nil
+	}
+	return s.fireState.Put(ctx, ruleID, symbol, fs)
 }
 
-func (s *Service) commitFire(ctx context.Context, r Rule, symbol string, triggeredAt time.Time, res condition.EvalResult, st *condition.State) error {
+func (s *Service) commitFire(ctx context.Context, r Rule, tick Tick, res condition.EvalResult, st *condition.State) error {
 	shouldFire := res.True && !st.Fired
 	if !res.True {
 		st.Fired = false
@@ -198,12 +250,13 @@ func (s *Service) commitFire(ctx context.Context, r Rule, symbol string, trigger
 	if shouldFire {
 		st.Fired = true
 		detected := time.Now().UTC()
-		id := fmt.Sprintf("%s-%s-%d", r.RuleID, symbol, triggeredAt.UTC().UnixNano())
+		triggeredAt := tick.Timestamp
+		id := fmt.Sprintf("%s-%s-%d", r.RuleID, tick.Symbol, triggeredAt.UTC().UnixNano())
 		a := alert.Alert{
 			AlertID:     id,
 			RuleID:      r.RuleID,
 			UserID:      r.UserID,
-			Symbol:      symbol,
+			Symbol:      tick.Symbol,
 			TriggeredAt: formatTS(triggeredAt),
 			DetectedAt:  formatTS(detected),
 			Values:      res.Values,
@@ -211,15 +264,22 @@ func (s *Service) commitFire(ctx context.Context, r Rule, symbol string, trigger
 		if a.Values == nil {
 			a.Values = map[string]any{}
 		}
-		if err := s.alerts.Save(ctx, a); err != nil {
+		if buf := writeBufFrom(ctx); buf != nil {
+			buf.addAlert(a)
+		} else if err := s.alerts.Save(ctx, a); err != nil {
 			return err
 		}
-		if d := detected.Sub(triggeredAt.UTC()); d >= 0 {
+		// Detection latency starts at receive time, never the EVAL/market tick timestamp.
+		start := tick.ReceivedAt
+		if start.IsZero() {
+			start = detected
+		}
+		if d := detected.Sub(start.UTC()); d >= 0 {
 			s.latency.Observe(d)
 		}
-		s.log.Info("alert fired", "rule_id", r.RuleID, "symbol", symbol, "triggered_at", a.TriggeredAt)
+		s.log.Info("alert fired", "rule_id", r.RuleID, "symbol", tick.Symbol, "triggered_at", a.TriggeredAt)
 	}
-	return s.saveState(ctx, r.RuleID, symbol, st)
+	return s.saveState(ctx, r.RuleID, tick.Symbol, st)
 }
 
 func formatTS(t time.Time) string {
@@ -369,17 +429,20 @@ func (s *Service) ValidateEvalTicks(ctx context.Context, ticks []Tick) error {
 	last := map[string]time.Time{}
 	for i, t := range ticks {
 		if !strings.HasPrefix(t.Symbol, "EVAL:") {
-			return fmt.Errorf("ticks[%d]: symbol %q must start with EVAL:", i, t.Symbol)
+			return fmt.Errorf("ticks[%d].symbol: %q must start with EVAL:", i, t.Symbol)
+		}
+		if t.Price <= 0 {
+			return fmt.Errorf("ticks[%d].price: must be a positive number", i)
 		}
 		if prev, ok := last[t.Symbol]; ok && !t.Timestamp.After(prev) {
-			return fmt.Errorf("ticks[%d]: %s timestamp %s is before the previous tick",
-				i, t.Symbol, formatTS(t.Timestamp))
+			return fmt.Errorf("ticks[%d].timestamp: %s is before the previous tick",
+				i, formatTS(t.Timestamp))
 		}
 		if stored, _, ok, err := s.evalTicks.Last(ctx, t.Symbol); err != nil {
 			return err
 		} else if ok && !t.Timestamp.After(stored) {
-			return fmt.Errorf("ticks[%d]: %s timestamp %s is before the previous tick",
-				i, t.Symbol, formatTS(t.Timestamp))
+			return fmt.Errorf("ticks[%d].timestamp: %s is before the previous tick",
+				i, formatTS(t.Timestamp))
 		}
 		last[t.Symbol] = t.Timestamp
 	}
@@ -390,13 +453,80 @@ func (s *Service) ApplyEvalTicks(ctx context.Context, ticks []Tick) (int, error)
 	if err := s.ValidateEvalTicks(ctx, ticks); err != nil {
 		return 0, err
 	}
+	received := time.Now().UTC()
+	for i := range ticks {
+		if ticks[i].ReceivedAt.IsZero() {
+			ticks[i].ReceivedAt = received
+		}
+	}
+	// Evaluate in-memory, then flush all SQLite writes in one short transaction.
+	buf := newWriteBuf()
+	ctx = withWriteBuf(ctx, buf)
 	for _, t := range ticks {
 		if err := s.ProcessTick(ctx, t); err != nil {
 			return 0, err
 		}
-		if err := s.evalTicks.Put(ctx, t.Symbol, t.Timestamp, t.Price); err != nil {
-			return 0, err
-		}
+		buf.addEval(t.Symbol, t.Timestamp, t.Price)
+	}
+	if err := s.flushWriteBuf(ctx, buf); err != nil {
+		return 0, err
 	}
 	return len(ticks), nil
+}
+
+func (s *Service) flushWriteBuf(ctx context.Context, buf *writeBuf) error {
+	if buf == nil || s.alerts == nil || s.alerts.DB() == nil {
+		return nil
+	}
+	var last error
+	for attempt := 0; attempt < 32; attempt++ {
+		last = s.flushWriteBufOnce(ctx, buf)
+		if last == nil {
+			return nil
+		}
+		if !isSQLiteBusy(last) {
+			return last
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * time.Millisecond):
+		}
+	}
+	return last
+}
+
+func (s *Service) flushWriteBufOnce(ctx context.Context, buf *writeBuf) error {
+	tx, err := s.alerts.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txCtx := store.WithTx(ctx, tx)
+
+	for _, a := range buf.alerts {
+		if err := s.alerts.Save(txCtx, a); err != nil {
+			return err
+		}
+	}
+	for _, k := range buf.stateOrd {
+		ruleID, symbol := splitStateKey(k)
+		if err := s.fireState.Put(txCtx, ruleID, symbol, buf.states[k]); err != nil {
+			return err
+		}
+	}
+	for _, e := range buf.evals {
+		if err := s.evalTicks.Put(txCtx, e.symbol, e.ts, e.price); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func isSQLiteBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
 }

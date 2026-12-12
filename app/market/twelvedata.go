@@ -110,6 +110,9 @@ func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string
 			return nil, err
 		}
 		if is429(raw) {
+			if c.credits != nil {
+				c.credits.NoteRateLimit()
+			}
 			c.waitNextMinute()
 			continue
 		}
@@ -138,6 +141,9 @@ func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval s
 			return nil, err
 		}
 		if is429(raw) {
+			if c.credits != nil {
+				c.credits.NoteRateLimit()
+			}
 			c.waitNextMinute()
 			continue
 		}

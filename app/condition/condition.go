@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Supported intervals for indicators (stream + daily).
@@ -55,8 +56,13 @@ func ParseCondition(raw json.RawMessage) (*Node, error) {
 }
 
 func parseNode(m map[string]any) (*Node, error) {
-	if all, ok := m["all"]; ok {
-		arr, ok := all.([]any)
+	_, hasAll := m["all"]
+	_, hasAny := m["any"]
+	if hasAll && hasAny {
+		return nil, fmt.Errorf("condition: cannot combine \"all\" and \"any\" in the same node; use one combinator")
+	}
+	if hasAll {
+		arr, ok := m["all"].([]any)
 		if !ok || len(arr) == 0 {
 			return nil, fmt.Errorf("all must be a non-empty array")
 		}
@@ -74,8 +80,8 @@ func parseNode(m map[string]any) (*Node, error) {
 		}
 		return n, nil
 	}
-	if anyv, ok := m["any"]; ok {
-		arr, ok := anyv.([]any)
+	if hasAny {
+		arr, ok := m["any"].([]any)
 		if !ok || len(arr) == 0 {
 			return nil, fmt.Errorf("any must be a non-empty array")
 		}
@@ -139,10 +145,16 @@ func parseOperand(m map[string]any) (*Operand, error) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	knownHits := make([]string, 0, 2)
 	for _, name := range KnownOperands() {
-		if !hasKey(m, name) {
-			continue
+		if hasKey(m, name) {
+			knownHits = append(knownHits, name)
 		}
+	}
+	if len(knownHits) > 1 {
+		return nil, fmt.Errorf("operand must have exactly one key; got %s", strings.Join(knownHits, " and "))
+	}
+	for _, name := range knownHits {
 		kind, ok := lookupOperand(name)
 		if !ok {
 			continue
@@ -154,10 +166,15 @@ func parseOperand(m map[string]any) (*Operand, error) {
 	}
 	return nil, fmt.Errorf("unknown operand %q; expected one of: %s", keys[0], expectedOperands())
 }
+
 func parseIndicator(m map[string]any) (*Indicator, error) {
 	name, _ := m["name"].(string)
 	if name == "" {
 		return nil, fmt.Errorf("indicator.name is required")
+	}
+	nameLower := strings.ToLower(name)
+	if !SupportedIndicatorNames[nameLower] {
+		return nil, fmt.Errorf("indicator.name %q is unknown; expected one of: %s", name, expectedIndicatorNames())
 	}
 	interval, _ := m["interval"].(string)
 	if interval == "" {
@@ -172,7 +189,24 @@ func parseIndicator(m map[string]any) (*Indicator, error) {
 		if err != nil {
 			return nil, fmt.Errorf("indicator.time_period must be a number")
 		}
+		if f <= 0 || f != float64(int(f)) {
+			return nil, fmt.Errorf("indicator.time_period must be a positive integer")
+		}
+		if f > 5000 {
+			return nil, fmt.Errorf("indicator.time_period out of range (max 5000)")
+		}
 		tp = int(f)
+	} else if indicatorNeedsTimePeriod(nameLower) {
+		return nil, fmt.Errorf("indicator.time_period must be a positive integer")
+	}
+	if v, ok := m["sd"]; ok {
+		f, err := asFloat(v)
+		if err != nil {
+			return nil, fmt.Errorf("indicator.sd must be a number")
+		}
+		if f <= 0 || f > 10 {
+			return nil, fmt.Errorf("indicator.sd out of range")
+		}
 	}
 	extra := map[string]any{}
 	for k, v := range m {
@@ -181,7 +215,7 @@ func parseIndicator(m map[string]any) (*Indicator, error) {
 		}
 		extra[k] = v
 	}
-	return &Indicator{Name: name, Interval: interval, TimePeriod: tp, Extra: extra}, nil
+	return &Indicator{Name: nameLower, Interval: interval, TimePeriod: tp, Extra: extra}, nil
 }
 
 func hasKey(m map[string]any, k string) bool {

@@ -132,12 +132,65 @@
       <input id="name" value="BTC above zero" />
       <label for="symbols">Symbols (comma-separated)</label>
       <input id="symbols" value="BTC/USD" />
-      <label for="condition">Condition JSON</label>
-      <textarea id="condition" spellcheck="false">{
+      <label>Condition builder</label>
+      <div class="row" style="margin-top:4px">
+        <select id="comb" style="width:auto;min-width:5rem" title="Combinator for multi-clause (advanced JSON)">
+          <option value="cmp">single</option>
+          <option value="all">all</option>
+          <option value="any">any</option>
+        </select>
+      </div>
+      <div class="row" id="builderRow" style="margin-top:8px;align-items:flex-end">
+        <div style="flex:1;min-width:7rem">
+          <label for="bLeft">Left</label>
+          <select id="bLeft">
+            <option value="price">price</option>
+            <option value="rsi">RSI</option>
+            <option value="sma">SMA</option>
+            <option value="ema">EMA</option>
+            <option value="macd">MACD</option>
+            <option value="roc">ROC</option>
+            <option value="bbands">BBands</option>
+          </select>
+        </div>
+        <div style="flex:1;min-width:6rem">
+          <label for="bInterval">Interval</label>
+          <select id="bInterval">
+            <option value="1min">1min</option>
+            <option value="5min">5min</option>
+            <option value="1h">1h</option>
+            <option value="1day" selected>1day</option>
+          </select>
+        </div>
+        <div style="flex:1;min-width:5rem">
+          <label for="bPeriod">Period</label>
+          <input id="bPeriod" type="number" min="1" max="5000" value="14" />
+        </div>
+        <div style="flex:1;min-width:7rem">
+          <label for="bOp">Operator</label>
+          <select id="bOp">
+            <option value="gt">gt (&gt;)</option>
+            <option value="gte">gte (≥)</option>
+            <option value="lt" selected>lt (&lt;)</option>
+            <option value="lte">lte (≤)</option>
+            <option value="crosses_above">crosses_above</option>
+            <option value="crosses_below">crosses_below</option>
+          </select>
+        </div>
+        <div style="flex:1;min-width:5rem">
+          <label for="bValue">Value</label>
+          <input id="bValue" type="number" step="any" value="0" />
+        </div>
+      </div>
+      <details style="margin-top:10px">
+        <summary style="cursor:pointer;color:var(--muted);font-size:12px">Advanced · condition JSON</summary>
+        <label for="condition">Condition JSON</label>
+        <textarea id="condition" spellcheck="false">{
   "left": {"price": {}},
   "op": "gt",
   "right": {"value": 0}
 }</textarea>
+      </details>
       <div class="row">
         <button id="createBtn" type="button">Create rule</button>
         <button class="secondary" id="refreshBtn" type="button">Refresh now</button>
@@ -175,12 +228,61 @@
       ] } }
     };
 
+    function buildConditionFromUI() {
+      const leftKind = $("bLeft").value;
+      let left;
+      if (leftKind === "price") {
+        left = { price: {} };
+      } else {
+        const period = Number($("bPeriod").value);
+        left = { indicator: { name: leftKind, interval: $("bInterval").value, time_period: period > 0 ? period : 14 } };
+        if (leftKind === "macd") delete left.indicator.time_period;
+      }
+      const cmp = {
+        left,
+        op: $("bOp").value,
+        right: { value: Number($("bValue").value) }
+      };
+      const comb = $("comb").value;
+      if (comb === "all") return { all: [cmp] };
+      if (comb === "any") return { any: [cmp] };
+      return cmp;
+    }
+
+    function syncBuilderToJSON() {
+      $("condition").value = JSON.stringify(buildConditionFromUI(), null, 2);
+    }
+
+    ["bLeft","bInterval","bPeriod","bOp","bValue","comb"].forEach(id => {
+      $(id).addEventListener("change", syncBuilderToJSON);
+      $(id).addEventListener("input", syncBuilderToJSON);
+    });
+    $("bLeft").addEventListener("change", () => {
+      const ind = $("bLeft").value !== "price";
+      $("bInterval").disabled = !ind;
+      $("bPeriod").disabled = !ind || $("bLeft").value === "macd";
+    });
+    syncBuilderToJSON();
+
     document.querySelectorAll("[data-tpl]").forEach(btn => {
       btn.onclick = () => {
         const t = TPL[btn.dataset.tpl];
         $("name").value = t.name;
         $("symbols").value = t.symbols;
         $("condition").value = JSON.stringify(t.condition, null, 2);
+        // Best-effort hydrate builder from simple comparison presets.
+        const c = t.condition;
+        const node = c.all ? c.all[0] : (c.any ? c.any[0] : c);
+        $("comb").value = c.all ? "all" : (c.any ? "any" : "cmp");
+        if (node && node.left && node.left.price) $("bLeft").value = "price";
+        if (node && node.left && node.left.indicator) {
+          $("bLeft").value = node.left.indicator.name || "rsi";
+          $("bInterval").value = node.left.indicator.interval || "1day";
+          $("bPeriod").value = node.left.indicator.time_period || 14;
+        }
+        if (node && node.op) $("bOp").value = node.op;
+        if (node && node.right && node.right.value != null) $("bValue").value = node.right.value;
+        $("bLeft").dispatchEvent(new Event("change"));
         ok("Preset loaded — review and create.");
       };
     });
@@ -335,7 +437,13 @@
       try {
         const user = $("userId").value.trim();
         if (!user) { err("User ID is required"); return; }
-        const condition = JSON.parse($("condition").value);
+        let condition;
+        try {
+          condition = JSON.parse($("condition").value);
+        } catch {
+          condition = buildConditionFromUI();
+          $("condition").value = JSON.stringify(condition, null, 2);
+        }
         const body = await api(`/users/${encodeURIComponent(user)}/rules`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },

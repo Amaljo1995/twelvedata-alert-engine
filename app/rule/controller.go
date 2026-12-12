@@ -36,6 +36,10 @@ func (c *Controller) create(ctx *gin.Context) {
 		httpx.BadRequest(ctx, "unable to read body")
 		return
 	}
+	if err := validateCreateJSON(body); err != nil {
+		httpx.BadRequest(ctx, err.Error())
+		return
+	}
 	var req CreateRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		httpx.BadRequest(ctx, "malformed JSON")

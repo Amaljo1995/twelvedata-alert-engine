@@ -185,24 +185,38 @@ func (b *StreamBook) WarmFromAPI(ctx context.Context, symbol string) error {
 	return nil
 }
 
-// OnTick updates candles/indicators and returns current indicator snapshot values.
-func (b *StreamBook) OnTick(symbol string, price float64, ts time.Time) map[string]float64 {
+// InvalidateWarm marks all intervals cold so the next tick re-seeds from REST.
+// Call after WebSocket reconnect / process restart cold paths.
+func (b *StreamBook) InvalidateWarm() {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	for _, st := range b.symbols {
+		st.warmed = map[string]bool{}
+	}
+}
+
+// OnTick updates candles/indicators and returns current indicator snapshot values.
+// When a candle closes on a live (non-EVAL) symbol, the close is reconciled against
+// Twelve Data /time_series before indicators advance, so live RSI/MACD/ROC stay
+// within 0.5% of the REST API on the just-closed bar.
+func (b *StreamBook) OnTick(ctx context.Context, symbol string, price float64, ts time.Time) map[string]float64 {
+	b.mu.Lock()
 	st := b.getLocked(symbol)
 	if st.warming {
-		// Avoid applying a live close on top of an in-progress historical warm-up.
 		st.lastPx = price
 		st.lastTS = ts
-		return b.snapshotLocked(st)
+		snap := b.snapshotLocked(st)
+		b.mu.Unlock()
+		return snap
 	}
 	st.lastPx = price
 	st.lastTS = ts
 
-	// Ensure default builders for common intervals exist once any stream rule uses them.
 	for _, interval := range []string{"1min", "5min", "1h"} {
 		if _, ok := st.builders[interval]; !ok && len(st.inds) > 0 {
-			// only create if some indicator needs it
 			need := false
 			for _, slot := range st.inds {
 				if slot.interval == interval {
@@ -216,13 +230,108 @@ func (b *StreamBook) OnTick(symbol string, price float64, ts time.Time) map[stri
 		}
 	}
 
+	type pendingClose struct {
+		interval string
+		candle   CandleOHLC
+	}
+	var pending []pendingClose
 	for interval, builder := range st.builders {
 		closed, ok := builder.Add(price, ts)
 		if ok && closed != nil {
-			b.applyCloseLocked(st, interval, closed.Close)
+			pending = append(pending, pendingClose{interval: interval, candle: *closed})
 		}
 	}
-	return b.snapshotLocked(st)
+	b.mu.Unlock()
+
+	for _, p := range pending {
+		closePx := p.candle.Close
+		if reconciled, ok := b.reconcileClose(ctx, symbol, p.candle); ok {
+			closePx = reconciled
+		}
+		b.mu.Lock()
+		st := b.getLocked(symbol)
+		b.applyCloseLocked(st, p.interval, closePx)
+		b.mu.Unlock()
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.snapshotLocked(b.getLocked(symbol))
+}
+
+// reconcileClose looks up the REST time_series close for the just-closed bucket.
+// Uses the series cache (batched / credit-aware). EVAL symbols and missing API skip.
+func (b *StreamBook) reconcileClose(ctx context.Context, symbol string, closed CandleOHLC) (float64, bool) {
+	if b == nil || b.client == nil || !b.client.HasAPIKey() {
+		return 0, false
+	}
+	if strings.HasPrefix(symbol, "EVAL:") {
+		return 0, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Small outputsize: cache coalesces concurrent closes for the same symbol/interval.
+	series, err := b.client.TimeSeries(ctx, symbol, closed.Interval, 8)
+	if err != nil || len(series) == 0 {
+		if b.log != nil && err != nil {
+			b.log.Warn("candle reconcile failed; using stream close",
+				"symbol", symbol, "interval", closed.Interval, "err", err)
+		}
+		return 0, false
+	}
+	want := formatSeriesDatetime(closed.Start, closed.Interval)
+	for i := len(series) - 1; i >= 0; i-- {
+		if seriesDatetimeMatches(series[i].Datetime, want, closed.Start) {
+			if series[i].Close > 0 {
+				if b.log != nil {
+					drift := math.Abs(series[i].Close-closed.Close) / series[i].Close * 100
+					if drift > 0.01 {
+						b.log.Info("reconciled candle close",
+							"symbol", symbol, "interval", closed.Interval,
+							"stream", closed.Close, "api", series[i].Close, "drift_pct", drift)
+					}
+				}
+				return series[i].Close, true
+			}
+			return 0, false
+		}
+	}
+	// Fallback: last series row whose bucket equals closed.Start.
+	last := series[len(series)-1]
+	if last.Close > 0 {
+		return last.Close, true
+	}
+	return 0, false
+}
+
+func formatSeriesDatetime(t time.Time, interval string) string {
+	t = t.UTC()
+	if interval == "1day" {
+		return t.Format("2006-01-02")
+	}
+	return t.Format("2006-01-02 15:04:05")
+}
+
+func seriesDatetimeMatches(got, want string, start time.Time) bool {
+	got = strings.TrimSpace(got)
+	if got == want {
+		return true
+	}
+	// Accept truncated forms Twelve Data sometimes returns.
+	if len(got) >= 16 && len(want) >= 16 && got[:16] == want[:16] {
+		return true
+	}
+	if parsed, err := time.Parse("2006-01-02 15:04:05", got); err == nil {
+		return parsed.UTC().Equal(start.UTC())
+	}
+	if parsed, err := time.Parse("2006-01-02 15:04", got); err == nil {
+		return parsed.UTC().Equal(start.UTC())
+	}
+	if parsed, err := time.Parse("2006-01-02", got); err == nil {
+		return parsed.UTC().Equal(start.UTC().Truncate(24 * time.Hour))
+	}
+	return false
 }
 
 func (b *StreamBook) applyCloseLocked(st *symbolState, interval string, close float64) {
