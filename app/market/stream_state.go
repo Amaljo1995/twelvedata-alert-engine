@@ -484,6 +484,11 @@ func (b *StreamBook) scheduleReconcile(symbol, interval string, want time.Time, 
 					"stream_close", streamClose, "hist_close", histClose, "api_close", apiClose,
 					"drift_pct", drift, "prov", provSnap, "post", postSnap)
 			}
+			// 5min/1h bars are often revised after first publish; keep confirming
+			// through the remaining delays so a premature close is overwritten.
+			if d, ok := IntervalDurations[interval]; ok && d >= 5*time.Minute {
+				attempt(i + 1)
+			}
 		})
 	}
 	attempt(0)

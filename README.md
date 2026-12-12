@@ -115,10 +115,11 @@ Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
 
 - **1min:** every reconciled bar matched the API to 0.00002%. The three misses were one
   EUR/USD bar that the API had not yet published 40 s after the close (still provisional).
-- **5min:** provisional values often already matched `/rsi`, then drifted after reconcile when
-  a later stream correction moved the close (~0.05% close → ~2–4% RSI). Fix: freeze
-  API-reconciled bars; 5min/1h fetch 300 bars; regression in `reconcile_freeze_test.go`.
-  Re-check live via `stream_reconcile.recent` after deploy.
+- **5min:** live diagnostics showed stream closes often already match `/rsi`, while an
+  early `/time_series` publish can be premature (~0.03% off) and would freeze the wrong
+  close. Fix: freeze bars only against **stream** corrections; keep confirming 5min/1h
+  through later reconcile delays so a revised API close overwrites; fetch 300 bars.
+  Regressions: `reconcile_freeze_test.go`, `reconcile_revise_test.go`.
 
 `GET /metrics` → `stream_reconcile.{reconciles,skips,errors,max_stream_vs_api_close_drift_pct,recent}`.
 
