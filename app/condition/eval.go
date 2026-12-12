@@ -2,7 +2,6 @@ package condition
 
 import (
 	"fmt"
-	"math"
 )
 
 // Snapshot holds values for one symbol at one moment in time.
@@ -112,33 +111,12 @@ func evalComparison(n *Node, snap Snapshot, state *State, path string, values ma
 		values["price"] = left
 	}
 
-	var result bool
-	switch n.Op {
-	case "gt":
-		result = left > right
-	case "gte":
-		result = left >= right
-	case "lt":
-		result = left < right
-	case "lte":
-		result = left <= right
-	case "crosses_above":
-		if !state.HasPrev[path] {
-			result = false
-		} else {
-			prevL, prevR := state.PrevLeft[path], state.PrevRight[path]
-			result = prevL <= prevR && left > right
-		}
-	case "crosses_below":
-		if !state.HasPrev[path] {
-			result = false
-		} else {
-			prevL, prevR := state.PrevLeft[path], state.PrevRight[path]
-			result = prevL >= prevR && left < right
-		}
-	default:
-		return false, fmt.Errorf("unknown operator %q", n.Op)
+	op, ok := lookupOperator(n.Op)
+	if !ok {
+		return false, fmt.Errorf("unknown operator %q; expected one of: %s", n.Op, expectedOps())
 	}
+	prevL, prevR := state.PrevLeft[path], state.PrevRight[path]
+	result := op.Eval(left, right, prevL, prevR, state.HasPrev[path])
 	updatePrev(state, path, left, right, true)
 	return result, nil
 }
@@ -156,36 +134,9 @@ func resolveOperand(op *Operand, snap Snapshot) (float64, bool, error) {
 	if op == nil {
 		return 0, false, fmt.Errorf("nil operand")
 	}
-	switch op.Kind {
-	case "value":
-		return op.Value, true, nil
-	case "price":
-		if math.IsNaN(snap.Price) {
-			return 0, false, nil
-		}
-		return snap.Price, true, nil
-	case "indicator":
-		key := IndicatorKey(op.Indicator)
-		v, ok := snap.Indicators[key]
-		if !ok || math.IsNaN(v) {
-			return 0, false, nil
-		}
-		return v, true, nil
-	case "field":
-		if snap.HasField != nil {
-			if !snap.HasField[op.Field] {
-				return 0, false, nil
-			}
-			return snap.Fields[op.Field], true, nil
-		}
-		v, ok := snap.Fields[op.Field]
-		return v, ok, nil
-	case "news":
-		if snap.FreshNews {
-			return 1, true, nil
-		}
-		return 0, true, nil
-	default:
-		return 0, false, fmt.Errorf("unknown operand kind %q", op.Kind)
+	kind, ok := lookupOperand(op.Kind)
+	if !ok {
+		return 0, false, fmt.Errorf("unknown operand kind %q; expected one of: %s", op.Kind, expectedOperands())
 	}
+	return kind.Resolve(op, snap)
 }

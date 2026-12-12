@@ -14,20 +14,29 @@ import (
 )
 
 type Deps struct {
-	Rules  *rule.Controller
-	Alerts *alert.Controller
-	Eval   *eval.Controller
-	Log    *slog.Logger
+	Rules   *rule.Controller
+	Alerts  *alert.Controller
+	Eval    *eval.Controller
+	Metrics func() gin.H
+	Log     *slog.Logger
 }
 
 func NewRouter(deps Deps) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
+	// Explicit middleware only — never gin.Default().
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(requestLog(deps.Log))
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+	r.GET("/metrics", func(c *gin.Context) {
+		if deps.Metrics == nil {
+			c.JSON(http.StatusOK, gin.H{"latency": gin.H{"samples": 0, "p50_ms": 0, "p99_ms": 0}})
+			return
+		}
+		c.JSON(http.StatusOK, deps.Metrics())
 	})
 
 	openapi.Register(r)
