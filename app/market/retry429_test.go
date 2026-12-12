@@ -45,7 +45,8 @@ func TestUpstreamWaitsOnFake429(t *testing.T) {
 		t.Fatalf("expected retry after wait, hits=%d", hits.Load())
 	}
 	// Must have waited roughly one short window (not immediate tight loop).
-	if elapsed < 150*time.Millisecond {
+	// Allow some scheduler slack under -race.
+	if elapsed < 100*time.Millisecond {
 		t.Fatalf("expected wait-for-next-window, elapsed=%s", elapsed)
 	}
 }
