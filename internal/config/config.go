@@ -18,6 +18,7 @@ type Config struct {
 	CandlesPath      string // optional local candles for offline/daily evals
 	LogLevel         string
 	CreditBudget     int
+	SeriesCacheTTL   time.Duration
 	WSReconnectDelay time.Duration
 	ShutdownTimeout  time.Duration
 	NewsPollInterval time.Duration
@@ -70,6 +71,7 @@ func Load() Config {
 		CandlesPath:      env("CANDLES_PATH", "evals/public_candles.json"),
 		LogLevel:         env("LOG_LEVEL", "info"),
 		CreditBudget:     envInt("CREDIT_BUDGET", 610),
+		SeriesCacheTTL:   envDuration("SERIES_CACHE_TTL", 30*time.Minute),
 		WSReconnectDelay: envDuration("WS_RECONNECT_DELAY", 2*time.Second),
 		ShutdownTimeout:  envDuration("SHUTDOWN_TIMEOUT", 30*time.Second),
 		NewsPollInterval: envDuration("NEWS_POLL_INTERVAL", time.Minute),

@@ -1,4 +1,4 @@
-.PHONY: build test race run evals evals-stream loadtest fmt lint
+.PHONY: build test race run evals evals-stream loadtest creditstest fmt lint
 
 build:
 	go build -o bin/alert-engine ./cmd/server
@@ -27,6 +27,9 @@ evals-stream:
 
 loadtest: build
 	./bin/loadtest -url http://localhost:8080 -users 200 -rules 10 -ticks 5000
+
+creditstest:
+	go run ./cmd/creditstest -users 500 -symbols 500 -requests 20
 
 deploy:
 	./scripts/deploy.sh
