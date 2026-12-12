@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -62,7 +63,7 @@ func main() {
 					},
 				}
 				b, _ := json.Marshal(body)
-				req, _ := http.NewRequest(http.MethodPost, *base+"/users/"+user+"/rules", bytes.NewReader(b))
+				req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, *base+"/users/"+user+"/rules", bytes.NewReader(b))
 				req.Header.Set("Content-Type", "application/json")
 				resp, err := client.Do(req)
 				if err != nil {
@@ -102,7 +103,7 @@ func main() {
 				delete(batch[j], "_i")
 			}
 			payload, _ := json.Marshal(map[string]any{"ticks": batch})
-			req, _ := http.NewRequest(http.MethodPost, *base+"/eval/ticks", bytes.NewReader(payload))
+			req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, *base+"/eval/ticks", bytes.NewReader(payload))
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := client.Do(req)
 			if err != nil {

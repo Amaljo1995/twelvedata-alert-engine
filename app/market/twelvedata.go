@@ -3,6 +3,7 @@ package market
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amal-jose/hackathon-alert-engine/app/condition"
 )
 
 type Client struct {
@@ -63,6 +66,19 @@ func (c *Client) DailySeries(ctx context.Context, symbol string, outputSize int)
 	return c.fetchTimeSeries(ctx, symbol, "1day", outputSize)
 }
 
+// IndicatorSeriesFor fetches the indicator's selected output line with its
+// parameters (macd periods, bbands sd) forwarded to Twelve Data.
+func (c *Client) IndicatorSeriesFor(ctx context.Context, symbol string, ind *condition.Indicator, outputSize int) ([]TimeSeriesValue, error) {
+	if ind.Output == "" && len(ind.Params) == 0 {
+		return c.IndicatorSeries(ctx, symbol, ind.Name, ind.Interval, ind.TimePeriod, outputSize)
+	}
+	params := url.Values{}
+	for k, v := range ind.Params {
+		params.Set(k, strconv.FormatFloat(v, 'f', -1, 64))
+	}
+	return c.fetchIndicatorOpts(ctx, symbol, ind.Name, ind.Interval, ind.TimePeriod, outputSize, params, ind.Output)
+}
+
 func (c *Client) IndicatorSeries(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int) ([]TimeSeriesValue, error) {
 	// Local candles only ship rsi_14 and sma_20 for 1day.
 	if c.local != nil && interval == "1day" {
@@ -92,6 +108,15 @@ func (c *Client) TimeSeries(ctx context.Context, symbol, interval string, output
 	return c.fetchTimeSeries(ctx, symbol, interval, outputSize)
 }
 
+// FreshTimeSeries bypasses the series cache: stream warm-up and candle reconcile
+// need the API's current view of recent bars, not a copy fetched before the close.
+func (c *Client) FreshTimeSeries(ctx context.Context, symbol, interval string, outputSize int) ([]TimeSeriesValue, error) {
+	if c.apiKey == "" {
+		return nil, fmt.Errorf("TWELVEDATA_API_KEY not set")
+	}
+	return c.upstreamTimeSeries(ctx, symbol, interval, outputSize)
+}
+
 func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string, outputSize int) ([]TimeSeriesValue, error) {
 	for {
 		if err := c.credits.TakeContext(ctx, 1); err != nil {
@@ -103,6 +128,10 @@ func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string
 		q.Set("interval", interval)
 		q.Set("outputsize", strconv.Itoa(outputSize))
 		q.Set("order", "ASC")
+		if _, intraday := intradayDuration(interval); intraday {
+			// Stream candles are bucketed in UTC; exchange-local datetimes would misalign.
+			q.Set("timezone", "UTC")
+		}
 		q.Set("apikey", c.apiKey)
 		u.RawQuery = q.Encode()
 		raw, err := c.getJSON(ctx, u.String())
@@ -110,7 +139,10 @@ func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string
 			return nil, err
 		}
 		if is429(raw) {
-			c.waitNextMinute()
+			if c.credits != nil {
+				c.credits.NoteRateLimit()
+			}
+			c.waitNextMinuteContext(ctx)
 			continue
 		}
 		return parseSeries(raw)
@@ -118,6 +150,10 @@ func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string
 }
 
 func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int) ([]TimeSeriesValue, error) {
+	return c.upstreamIndicatorOpts(ctx, symbol, name, interval, timePeriod, outputSize, nil, "")
+}
+
+func (c *Client) upstreamIndicatorOpts(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int, params url.Values, output string) ([]TimeSeriesValue, error) {
 	for {
 		if err := c.credits.TakeContext(ctx, 1); err != nil {
 			return nil, err
@@ -129,6 +165,11 @@ func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval s
 		if timePeriod > 0 {
 			q.Set("time_period", strconv.Itoa(timePeriod))
 		}
+		for k, vs := range params {
+			for _, v := range vs {
+				q.Set(k, v)
+			}
+		}
 		q.Set("outputsize", strconv.Itoa(outputSize))
 		q.Set("order", "ASC")
 		q.Set("apikey", c.apiKey)
@@ -138,10 +179,13 @@ func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval s
 			return nil, err
 		}
 		if is429(raw) {
-			c.waitNextMinute()
+			if c.credits != nil {
+				c.credits.NoteRateLimit()
+			}
+			c.waitNextMinuteContext(ctx)
 			continue
 		}
-		return parseSeries(raw)
+		return parseSeriesOutput(raw, output)
 	}
 }
 
@@ -152,12 +196,12 @@ func (c *Client) getJSON(ctx context.Context, rawURL string) (any, error) {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, c.redactErr(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, c.redactErr(err)
 	}
 	if resp.StatusCode == 429 {
 		return map[string]any{"code": 429}, nil
@@ -169,8 +213,30 @@ func (c *Client) getJSON(ctx context.Context, rawURL string) (any, error) {
 	return v, nil
 }
 
-func (c *Client) waitNextMinute() {
-	c.waitNextMinuteContext(context.Background())
+// RedactKey masks the apikey query parameter so a URL is safe to log or return.
+func RedactKey(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<redacted url>"
+	}
+	q := u.Query()
+	if q.Has("apikey") {
+		q.Set("apikey", "***")
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+// redactErr keeps the API key out of errors, which reach HTTP responses and logs.
+func (c *Client) redactErr(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = RedactKey(ue.URL)
+	}
+	if c.apiKey != "" && strings.Contains(err.Error(), c.apiKey) {
+		return errors.New(strings.ReplaceAll(err.Error(), c.apiKey, "***"))
+	}
+	return err
 }
 
 func (c *Client) waitNextMinuteContext(ctx context.Context) {
@@ -228,7 +294,7 @@ func containsCredit(msg string) bool {
 func seriesRowValue(row map[string]any) (float64, error) {
 	for _, key := range []string{
 		"close", "sma", "ema", "rsi", "roc",
-		"macd", "middle_band", "upper_band", "lower_band",
+		"macd", "upper_band", "middle_band", "lower_band",
 		"macd_signal", "macd_hist",
 	} {
 		if v, ok := row[key]; ok {
@@ -249,6 +315,11 @@ func seriesRowValue(row map[string]any) (float64, error) {
 }
 
 func parseSeries(raw any) ([]TimeSeriesValue, error) {
+	return parseSeriesOutput(raw, "")
+}
+
+// parseSeriesOutput reads the named column (e.g. macd_signal) when output is set.
+func parseSeriesOutput(raw any, output string) ([]TimeSeriesValue, error) {
 	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("unexpected series response")
@@ -267,7 +338,17 @@ func parseSeries(raw any) ([]TimeSeriesValue, error) {
 			continue
 		}
 		dt := fmt.Sprint(row["datetime"])
-		close, err := seriesRowValue(row)
+		var close float64
+		var err error
+		if output != "" {
+			v, ok := row[output]
+			if !ok {
+				continue
+			}
+			close, err = toFloat(v)
+		} else {
+			close, err = seriesRowValue(row)
+		}
 		if err != nil {
 			continue
 		}

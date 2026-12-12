@@ -25,8 +25,18 @@ func (c *Controller) list(ctx *gin.Context) {
 	since := ctx.Query("since")
 	if since == "" {
 		since = time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
+	} else {
+		var t time.Time
+		var err error
+		if t, err = time.Parse(time.RFC3339Nano, since); err != nil {
+			if t, err = time.Parse(time.RFC3339, since); err != nil {
+				httpx.BadRequest(ctx, "since: must be a valid RFC3339 timestamp")
+				return
+			}
+		}
+		since = t.UTC().Format("2006-01-02T15:04:05.000Z")
 	}
-	// Normalize since for string compare (RFC3339 sorts lexicographically if same format).
+	// Normalize default since for lexicographic string compare.
 	if t, err := time.Parse(time.RFC3339Nano, since); err == nil {
 		since = t.UTC().Format("2006-01-02T15:04:05.000Z")
 	} else if t, err := time.Parse(time.RFC3339, since); err == nil {
@@ -34,7 +44,7 @@ func (c *Controller) list(ctx *gin.Context) {
 	}
 	alerts, err := c.repo.ListSince(ctx.Request.Context(), userID, since)
 	if err != nil {
-		httpx.Error(ctx, http.StatusInternalServerError, err.Error())
+		httpx.Internal(ctx, "list alerts", err)
 		return
 	}
 	out := make([]Alert, 0, len(alerts))

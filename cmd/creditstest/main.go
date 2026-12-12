@@ -115,7 +115,7 @@ func main() {
 		days int
 		rsi  bool
 	}
-	rng := rand.New(rand.NewSource(*seed))
+	rng := rand.New(rand.NewSource(*seed)) //nolint:gosec // reproducible load pattern, not security-sensitive
 	jobs := make([]job, 0, *users**perUser)
 	for u := 0; u < *users; u++ {
 		for r := 0; r < *perUser; r++ {

@@ -14,14 +14,15 @@ type CreditLimiter struct {
 	now    func() time.Time
 	sleep  func(ctx context.Context, d time.Duration) error
 
-	mu       sync.Mutex
-	used     int
-	window   time.Time
-	total    int64
-	peak     int
-	waits    int64
-	perWin   map[int64]int
-	keepWins int
+	mu         sync.Mutex
+	used       int
+	window     time.Time
+	total      int64
+	peak       int
+	waits      int64
+	rateLimits int64
+	perWin     map[int64]int
+	keepWins   int
 }
 
 func NewCreditLimiter(budget int) *CreditLimiter {
@@ -144,7 +145,18 @@ type CreditStats struct {
 	Total       int64         `json:"total"`
 	PeakWindow  int           `json:"peak_window"`
 	Waits       int64         `json:"waits"`
+	RateLimits  int64         `json:"rate_limits_429"`
 	Windows     map[int64]int `json:"-"`
+}
+
+// NoteRateLimit records an upstream HTTP/body 429 (or credit exhaustion) event.
+func (c *CreditLimiter) NoteRateLimit() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.rateLimits++
+	c.mu.Unlock()
 }
 
 func (c *CreditLimiter) Stats() CreditStats {
@@ -163,6 +175,7 @@ func (c *CreditLimiter) Stats() CreditStats {
 		Total:       c.total,
 		PeakWindow:  c.peak,
 		Waits:       c.waits,
+		RateLimits:  c.rateLimits,
 		Windows:     wins,
 	}
 }

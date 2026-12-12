@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/engine"
+	"github.com/amal-jose/hackathon-alert-engine/app/market"
 	"github.com/amal-jose/hackathon-alert-engine/app/rule"
 	"github.com/gorilla/websocket"
 )
@@ -121,7 +122,9 @@ func (w *Worker) session(ctx context.Context) error {
 	w.connectedAt = time.Now()
 	w.subscribed = map[string]bool{}
 	w.mu.Unlock()
-	w.log.Info("websocket connected", "url", stripKey(w.feedURL))
+	// Cold start / reconnect: re-warm indicators from REST so RSI/MACD match API.
+	w.engine.InvalidateIndicatorWarm()
+	w.log.Info("websocket connected", "url", market.RedactKey(w.feedURL))
 
 	if err := w.resync(ctx, conn); err != nil {
 		return err
@@ -165,19 +168,6 @@ func (w *Worker) session(ctx context.Context) error {
 			}
 		}
 	}
-}
-
-func stripKey(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "wss://..."
-	}
-	q := u.Query()
-	if q.Has("apikey") {
-		q.Set("apikey", "***")
-		u.RawQuery = q.Encode()
-	}
-	return u.String()
 }
 
 func (w *Worker) resync(ctx context.Context, conn *websocket.Conn) error {
@@ -271,16 +261,22 @@ func (w *Worker) handleMessage(ctx context.Context, data []byte) {
 			}
 		}
 	}
-	// Twelve Data often buckets quotes to the minute. If the exchange timestamp is
-	// coarse and lagging, use receive time so triggered_at≈detection (level 5 <1s).
-	if ts.Truncate(time.Minute).Equal(ts) && now.Sub(ts) > 2*time.Second {
-		ts = now
-		w.receiveTimeFallbacks.Add(1)
-	}
+	// The WebSocket timestamp is the minute the price belongs to; it picks the
+	// candle. The event happened when it arrived, which drives triggered_at and
+	// latency. An older minute corrects that closed candle's close.
 	if ts.After(now) {
 		ts = now
 	}
-	_ = w.engine.ProcessTick(ctx, engine.Tick{Symbol: symbol, Price: price, Timestamp: ts})
+	if ts.Truncate(time.Minute).Equal(ts) && now.Sub(ts) > 2*time.Second {
+		w.receiveTimeFallbacks.Add(1)
+	}
+	_ = w.engine.ProcessTick(ctx, engine.Tick{
+		Symbol:     symbol,
+		Price:      price,
+		Timestamp:  now,
+		CandleTime: ts,
+		ReceivedAt: now,
+	})
 }
 
 func mathModf(f float64) (float64, float64) {

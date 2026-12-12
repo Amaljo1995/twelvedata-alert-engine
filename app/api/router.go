@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/amal-jose/hackathon-alert-engine/app/openapi"
 	"github.com/amal-jose/hackathon-alert-engine/app/rule"
 	"github.com/amal-jose/hackathon-alert-engine/app/ui"
+	"github.com/amal-jose/hackathon-alert-engine/internal/httpx"
 	"github.com/gin-gonic/gin"
 )
 
@@ -25,8 +27,14 @@ func NewRouter(deps Deps) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	// Explicit middleware only — never gin.Default().
 	r := gin.New()
-	r.Use(gin.Recovery())
+	r.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, rec any) {
+		if deps.Log != nil {
+			deps.Log.Error("panic", "panic", rec, "path", c.Request.URL.Path)
+		}
+		httpx.Error(c, http.StatusInternalServerError, "internal error")
+	}))
 	r.Use(requestLog(deps.Log))
+	r.Use(httpx.LimitBody(deps.Log))
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})

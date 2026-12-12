@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/alert"
 	"github.com/amal-jose/hackathon-alert-engine/app/api"
@@ -72,15 +73,25 @@ func runServe(cmd *cobra.Command, args []string) error {
 		Eval:   eval.NewController(eng),
 		Metrics: func() gin.H {
 			lat := eng.LatencyStats()
+			cs := credits.Stats()
 			return gin.H{
 				"latency": gin.H{
 					"samples": lat.Samples,
 					"p50_ms":  lat.P50Ms,
 					"p99_ms":  lat.P99Ms,
 				},
-				"operators":    condition.KnownOperators(),
-				"operands":     condition.KnownOperands(),
-				"data_sources": market.KnownDataSources(),
+				"credits": gin.H{
+					"used_this_minute": cs.Used,
+					"budget":           cs.Budget,
+					"rate_limits_429":  cs.RateLimits,
+					"wait_events":      cs.Waits,
+					"total":            cs.Total,
+					"window_start":     cs.WindowStart.UTC().Format(time.RFC3339),
+				},
+				"stream_reconcile": eng.Book().ReconcileStats(),
+				"operators":        condition.KnownOperators(),
+				"operands":         condition.KnownOperands(),
+				"data_sources":     market.KnownDataSources(),
 			}
 		},
 		Log: log,

@@ -54,16 +54,16 @@ Live demo: https://td-alerts-amaljose.fly.dev/ (OpenAPI: https://td-alerts-amalj
 | 1 Daily data + backtest | **Done** | Public D01–D13 pass |
 | 2 Stream (WebSocket) | **Done** | Public S01–S05 + field/order/isolation pass on live forex/crypto |
 | 3 Restart / durability | **Done** | Live Fly `fly machine restart`: health+rules back in **~3.8 s**; rules persisted; no duplicate alerts; stream re-fired after restart |
-| 4 Stream indicators | **Done** | Candles from ticks; incremental sma/ema/rsi/macd/bbands/roc; warm-up from `/time_series`; `scripts/indicator_parity.go` vs TD REST ≤**0.0002%** worst on EUR/USD+BTC/USD × 1h/5min |
-| 5 Scale | **Done** | Per-symbol index; `cmd/loadtest` 200 users × 10 rules (2k) + 800 EVAL ticks: **server RSS ~35 MB**, tick-to-alert **p50≈192 ms / p99≈383 ms** (< 1 s) |
+| 4 Stream indicators | **Partial** (1min verified live, 5min not yet) | Candles from ticks; sma/ema/rsi/macd/bbands/roc recomputed from a close history that Twelve Data's own closes overwrite as soon as they are published. Warm-up uses only completed UTC `/time_series` bars and re-runs on every WebSocket (re)connect, which covers cold starts. See [Live indicator accuracy](#live-indicator-accuracy-level-4) |
+| 5 Scale | **Done** | Per-symbol index; EVAL batches commit in **one SQLite WAL transaction** and are serialised per symbol (no duplicate or missed alerts under concurrent POSTs). Live Fly: 500 rules, 10 concurrent `POST /eval/ticks` with 240 ticks total → **0.72 s wall, p50 0.64 s** |
 | 6 Fundamentals | **Done** | Public F01–F03 pass |
-| 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `cmd/creditstest`: 15k requests → 1,000 credits, max 610 in any minute |
+| 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `GET /metrics` → `credits.{used_this_minute,budget,rate_limits_429,wait_events}` |
 | 8 News/earnings | **Done** | Earnings via `field`; news alerts via `{"news":{}}` + `/press_releases` worker (once per item) |
-| 9 UI | **Done** | Trader desk UI; templates; health strip; live alerts |
+| 9 UI | **Done** | Trader desk at `/` with a visual condition builder (see [UI](#ui-level-9)); JSON stays available as an advanced view; alerts poll every 3 s |
 
 ## Tick-to-alert latency
 
-Latency is `detected_at − triggered_at` (engine wall clock when the alert is saved minus the tick’s timestamp). Live samples are exposed at `GET /metrics` → `latency.{samples,p50_ms,p99_ms}`.
+Latency is `detected_at − ReceivedAt` (engine wall clock when the alert is saved minus when the tick was received). It does **not** use the EVAL/market tick timestamp. Live samples: `GET /metrics` → `latency.{samples,p50_ms,p99_ms}` and `credits.*`.
 
 | Source | Samples | p50 | p99 |
 | --- | ---: | ---: | ---: |
@@ -71,6 +71,108 @@ Latency is `detected_at − triggered_at` (engine wall clock when the alert is s
 | Public stream evals against Fly (`run_evals.py`) | stream alerts | **~2–5 ms** | **~6 ms** |
 
 Level 5 asks for under 1 s; we stay well under that on both synthetic and live paths.
+
+### Live indicator accuracy (level 4)
+
+A candle built from stream ticks can close a few cents away from the candle Twelve Data
+serves from REST, and that small difference is enough to move RSI, MACD or ROC by several
+percent. The engine therefore treats the API's candles as the source of truth:
+
+1. **Warm-up** (first tick for a symbol, and again after every WebSocket reconnect,
+   including a machine stop/start): one fresh `/time_series?timezone=UTC&outputsize=300`
+   per symbol × interval. Only bars that are already complete are used. If the API has not
+   yet published the last completed bar, it is fetched later, as in step 3.
+2. **Candle close:** the bar enters the history with its streamed close and indicators are
+   recomputed, so rules evaluate immediately with no REST call on the tick path.
+3. **Reconcile:** Twelve Data publishes a 1min bar 10–30 s after it closes (measured live).
+   A background task fetches the last 30 bars 5, 15, 30, 60 and 120 s after the close and stops
+   at the first attempt that contains the bar. The API then becomes authoritative for that
+   whole range, including any earlier bars it revised, and indicators are recomputed. Every
+   tick after that evaluates against values that equal the API's.
+4. Each attempt costs 1 credit (usually 2–3 per close) and bypasses the series cache, because
+   a cached copy would predate the close. An attempt is skipped when the current minute is
+   already above 80% of the 610 budget, so reconcile never makes a backtest wait.
+
+Proof:
+
+- `app/market/reconcile_test.go` runs against a mock Twelve Data server. The forming bar is
+  excluded at warm-up. After a close the value is provisional (stream close), and once the
+  API publishes the bar RSI equals the API-close RSI to 1e-9, where the stream-only value
+  was more than 0.5% off. A bar missing at warm-up is filled in, and a spent budget causes
+  skips with no API calls and no stall on the tick path.
+- `scripts/live_parity.go` feeds real `/price` polls for BTC/USD and EUR/USD through the same
+  `StreamBook`. For every 1min and 5min close it compares RSI(14), MACD and ROC(9) with
+  `/rsi`, `/macd` and `/roc` for that exact bar: `TWELVEDATA_API_KEY=... go run ./scripts/live_parity.go`.
+
+Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
+
+| Interval | Checks | Within 0.5% | Worst error after reconcile | Error at close (stream only) |
+| --- | ---: | ---: | ---: | ---: |
+| 1min | 66 | 63 | 0.00002% on reconciled bars | up to ~40% (MACD/ROC on EUR/USD) |
+| 5min | 12 | 1 | 2–4% RSI, more on MACD/ROC | — |
+
+- **1min:** every reconciled bar matched the API to 0.00002%. The three misses were one
+  EUR/USD bar that the API had not yet published 40 s after the close (still provisional).
+- **5min: not done.** Warm-up and reconcile alone reproduce the API's 5min RSI exactly
+  (offline check, 300 bars plus a 30-bar merge: 56.96609 vs 56.96609). In the live run, though,
+  the value drifts 2–4% after the close, and the cause is not found yet. Treat stream
+  indicators on 5min and 1h as approximate.
+
+`GET /metrics` → `stream_reconcile.{reconciles,skips,errors,max_stream_vs_api_close_drift_pct}`.
+
+### Rule semantics (organiser clarifications)
+
+- **`output`** picks the line of a multi-line indicator: `macd` → `macd` (default),
+  `macd_signal`, `macd_hist`; `bbands` → `upper_band` (default), `middle_band`, `lower_band`.
+  An unknown output is a `400`. `macd` accepts `fast_period`, `slow_period` and `signal_period`,
+  and `bbands` accepts `sd`. Daily rules forward them to Twelve Data, and stream rules
+  compute them from candles. The UI builder has a line picker for both indicators.
+- **Mixing `1day` with stream intervals** (`1min`, `5min`, `1h`) in one rule is a `400`
+  (`cannot mix 1day indicators with stream intervals`). Daily candles and stream candles run on
+  different clocks, so such a rule has no well-defined moment to fire. Create one rule per mode.
+- **Closed candles only:** daily backtests drop today's (UTC) still-open candle, so `days=30`
+  means the last 30 closed days.
+- **`EVAL:` symbols** behave like real symbols fed by `/eval/ticks`. An interval with no ticks
+  produces no candle, and nothing is filled in. With no API warm-up, an indicator that lacks
+  enough candles makes its comparison false, so no alert fires.
+- **Tick order:** ticks for one symbol may share a timestamp (equal counts as in order). Only
+  an earlier timestamp is a `400`.
+- **Crosses** of an indicator are true only on the tick that closes the candle where the cross
+  happened, and false on later ticks.
+- **WebSocket timestamps** give the minute the price belongs to, and that picks the candle.
+  `triggered_at` and latency use the arrival time. A price stamped with an older minute
+  corrects that closed candle's close instead of opening a new candle.
+
+### Hardening
+
+- The Twelve Data API key is redacted from every upstream error, so it never reaches an HTTP
+  response or a log line.
+- Request bodies are capped at 1 MiB (413). A `400` is only returned for validation errors
+  and names the field; server faults return `500`, and market-data failures `502`, each with
+  a generic message (details go to the slog log).
+- Limits: up to 200 symbols per rule, 64 characters per symbol (no whitespace), condition
+  depth 64, 500 entries per `all`/`any`, backtest `days` 1–5000.
+- The HTTP server sets read, read-header and idle timeouts plus `MaxHeaderBytes`. There is
+  deliberately no write timeout, because a backtest can wait for the next credit window.
+- 429 waits honour the request context. `golangci-lint` is clean, including gosec and noctx.
+
+### UI (level 9)
+
+The trader desk at `/` (`app/ui`: embedded `index.html`, `app.js` and `app.css`, with no CDN
+or build step) creates rules without writing JSON:
+
+- **Visual condition builder:** pick symbols, a daily or stream mode, then rows of
+  *left operand · operator · right operand*. Operands are price, an indicator (sma, ema, rsi,
+  macd, bbands or roc, with interval and period), a fundamental field, a value, or fresh news.
+  Rows sit in an `ALL`/`ANY` group, and groups nest (`+ ANY group` / `+ ALL group`). The mode
+  limits indicator intervals to `1day` for daily or `1min`/`5min`/`1h` for stream. Operator and
+  operand lists come from the live registry on `GET /metrics`.
+- **Advanced JSON view:** the request body stays editable as JSON and syncs both ways with
+  the builder.
+- **Inline errors:** a `400` reason such as `condition: all[0]: left: indicator.name "foo" is unknown ...` is shown next to
+  the control that caused it.
+- **Rules and alerts:** active rules with a 30-day backtest button and two-step delete. Recent
+  alerts are polled **every 3 s**, and a health strip polls `/healthz`.
 
 ### Live restart (level 3)
 
@@ -112,6 +214,14 @@ Measured on `td-alerts-amaljose` with `fly machine restart 8655302b735208`:
     up to about 460 is sliced from that one response.
   - Cache key: endpoint + symbol + interval (+ `time_period` for indicators). Errors are never cached.
 - WebSocket ticks do not consume REST credits.
+- Stream candle reconcile (level 4) runs in the background and costs 1 credit per attempt,
+  usually 2–3 per symbol × interval close. It bypasses the cache on purpose, because a cached
+  copy predates the close. Attempts are skipped, not queued, when the current minute is above
+  80% of the budget, so the tick path never waits on credits. Example: 5 symbols on 1min
+  candles cost about 10–15 credits/min.
+- `GET /metrics` shows `credits.used_this_minute`, `credits.budget` (610), `credits.rate_limits_429`
+  (upstream 429 or "run out of credits" replies), `credits.wait_events` (times the limiter made a
+  caller wait for the next minute) and `stream_reconcile.{reconciles,skips,errors}`.
 - `evals/public_candles.json` covers public daily/fundamentals without burning credits (local
   candles bypass the client entirely).
 
@@ -152,11 +262,13 @@ Stable machine-readable schema: **`GET /openapi.yaml`** (also linked above). JSO
 - `POST /users/{id}/rules` → `201 {"rule_id"}` or `400 {"error":"..."}`
 - `GET /users/{id}/rules` → `{"rules":[...]}`
 - `DELETE /users/{id}/rules/{rule_id}` → `204`
-- `GET /users/{id}/alerts?since=` → `{"alerts":[...]}`
+- `GET /users/{id}/alerts?since=` → `{"alerts":[...]}` (`since` must be RFC3339 or **400**)
 - `GET /users/{id}/rules/{id}/backtest?days=30` → `{"alerts":[...]}`
-- `POST /eval/ticks` (public, no auth) → `200 {"accepted":N}` after alerts are saved
-- `GET /metrics` → latency percentiles + registered operators/operands/data sources
+- `POST /eval/ticks` (public, no auth) → `200 {"accepted":N}`; non-positive `price` → **400** `ticks[i].price`
+- `GET /metrics` → receive-time latency percentiles + credit counters + operators/operands/sources
 - `GET /healthz` → `{"status":"ok"}`
+
+Create-rule validation returns **400** (never 201) naming the field for: unknown `indicator.name`, non-positive/`out of range` `time_period`, multi-key operands, `all`+`any` on one node, wrong JSON types (e.g. `symbols` as string).
 
 ## Extensibility (one registry each)
 

@@ -5,52 +5,87 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/condition"
 )
 
 // StreamBook holds per-symbol candle builders and indicator state for the live/EVAL stream.
+//
+// Indicators are recomputed from a per-interval close history rather than updated
+// incrementally. For live symbols every closed bar is reconciled against fresh
+// Twelve Data /time_series rows: Twelve Data publishes a bar 10-30 s after it
+// closes, so the close is first taken from the stream and replaced by the API's
+// final close as soon as the API has it. From then on values match the REST
+// indicator endpoints exactly.
 type StreamBook struct {
 	mu      sync.Mutex
 	symbols map[string]*symbolState
 	client  *Client
 	log     *slog.Logger
+
+	// ReconcileDelays are the waits after a close before each attempt to fetch the
+	// bar from the API; attempts stop once the bar is published. Empty disables it.
+	ReconcileDelays []time.Duration
+	now             func() time.Time
+
+	reconciles      atomic.Int64
+	reconcileSkips  atomic.Int64
+	reconcileErrors atomic.Int64
+	maxDriftMicro   atomic.Int64 // max |stream-api|/api in millionths of a percent
+}
+
+type bar struct {
+	start time.Time
+	close float64
 }
 
 type symbolState struct {
 	builders map[string]*CandleBuilder // interval -> builder
-	inds     map[string]indicatorSlot  // IndicatorKey -> slot
-	warmed   map[string]bool           // interval warmed
-	warming  bool                      // true while historical closes are applied
+	specs    map[string]indicatorSpec  // IndicatorKey -> spec
+	inds     map[string]indicatorSlot  // IndicatorKey -> latest value
+	history  map[string][]bar          // interval -> closed bars, oldest first
+	warmed   map[string]bool           // interval warmed from REST
+	warming  bool
 	lastTS   time.Time
 	lastPx   float64
 	lastUsed time.Time
 }
 
-const maxStreamSymbols = 2048
-
-type indicatorSlot struct {
+type indicatorSpec struct {
 	name     string
 	interval string
 	period   int
-	sma      *SMA
-	ema      *EMA
-	rsi      *RSI
-	roc      *ROC
-	macd     *MACD
-	bbands   *BBands
-	last     float64
-	ready    bool
+	output   string
+	params   map[string]float64
 }
+
+type indicatorSlot struct {
+	last  float64
+	ready bool
+}
+
+const (
+	maxStreamSymbols  = 2048
+	maxHistoryBars    = 1000
+	warmBars          = 300
+	reconcileBars     = 30
+	reconcileMaxShare = 0.8 // leave the rest of the minute budget to backtests/fundamentals
+)
 
 func NewStreamBook(client *Client, log *slog.Logger) *StreamBook {
 	return &StreamBook{
 		symbols: map[string]*symbolState{},
 		client:  client,
 		log:     log,
+		ReconcileDelays: []time.Duration{
+			5 * time.Second, 10 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second,
+		},
+		now: time.Now,
 	}
 }
 
@@ -59,51 +94,33 @@ func (b *StreamBook) EnsureIndicators(symbol string, inds []*condition.Indicator
 	defer b.mu.Unlock()
 	st := b.getLocked(symbol)
 	for _, ind := range inds {
-		if ind == nil {
-			continue
-		}
-		if ind.Interval == "1day" {
+		if ind == nil || ind.Interval == "1day" {
 			continue // daily handled via REST/backtest
 		}
+		name := strings.ToLower(ind.Name)
+		if !streamIndicatorSupported(name) {
+			continue
+		}
 		key := condition.IndicatorKey(ind)
-		if _, ok := st.inds[key]; ok {
+		if _, ok := st.specs[key]; ok {
 			continue
 		}
-		slot := indicatorSlot{name: ind.Name, interval: ind.Interval, period: ind.TimePeriod}
-		switch strings.ToLower(ind.Name) {
-		case "sma":
-			slot.sma = NewSMA(ind.TimePeriod)
-		case "ema":
-			slot.ema = NewEMA(ind.TimePeriod)
-		case "rsi":
-			p := ind.TimePeriod
-			if p == 0 {
-				p = 14
-			}
-			slot.rsi = NewRSI(p)
-		case "roc":
-			p := ind.TimePeriod
-			if p == 0 {
-				p = 9
-			}
-			slot.roc = NewROC(p)
-		case "macd":
-			slot.macd = NewMACD(12, 26, 9)
-		case "bbands":
-			p := ind.TimePeriod
-			if p == 0 {
-				p = 20
-			}
-			slot.bbands = NewBBands(p, 2)
-		default:
-			// unsupported on stream path for now
-			continue
-		}
-		st.inds[key] = slot
+		st.specs[key] = indicatorSpec{name: name, interval: ind.Interval, period: ind.TimePeriod, output: ind.Output, params: ind.Params}
 		if _, ok := st.builders[ind.Interval]; !ok {
 			st.builders[ind.Interval] = NewCandleBuilder(ind.Interval)
 		}
+		if len(st.history[ind.Interval]) > 0 {
+			b.recomputeLocked(st, ind.Interval)
+		}
 	}
+}
+
+func streamIndicatorSupported(name string) bool {
+	switch name {
+	case "sma", "ema", "rsi", "roc", "macd", "bbands":
+		return true
+	}
+	return false
 }
 
 func (b *StreamBook) getLocked(symbol string) *symbolState {
@@ -114,7 +131,9 @@ func (b *StreamBook) getLocked(symbol string) *symbolState {
 		}
 		st = &symbolState{
 			builders: map[string]*CandleBuilder{},
+			specs:    map[string]indicatorSpec{},
 			inds:     map[string]indicatorSlot{},
+			history:  map[string][]bar{},
 			warmed:   map[string]bool{},
 		}
 		b.symbols[symbol] = st
@@ -140,122 +159,381 @@ func (b *StreamBook) evictColdLocked() {
 	}
 }
 
-// WarmFromAPI loads closed candles for needed intervals and seeds indicators.
+func (b *StreamBook) liveAPI(symbol string) bool {
+	return b != nil && b.client != nil && b.client.HasAPIKey() && !strings.HasPrefix(symbol, "EVAL:")
+}
+
+// WarmFromAPI seeds the close history for every interval that has indicators from
+// fresh /time_series rows. Only completed bars are used: the still-forming bar the
+// API returns last would otherwise be counted twice when the stream closes it.
 // EVAL: symbols are skipped (no warm-up).
 func (b *StreamBook) WarmFromAPI(ctx context.Context, symbol string) error {
-	if strings.HasPrefix(symbol, "EVAL:") {
-		return nil
-	}
-	if b.client == nil || !b.client.HasAPIKey() {
+	if !b.liveAPI(symbol) {
 		return nil
 	}
 	b.mu.Lock()
 	st := b.getLocked(symbol)
-	intervals := map[string]bool{}
-	for _, slot := range st.inds {
-		intervals[slot.interval] = true
+	var intervals []string
+	for _, spec := range st.specs {
+		if !st.warmed[spec.interval] && !containsString(intervals, spec.interval) {
+			intervals = append(intervals, spec.interval)
+		}
 	}
 	b.mu.Unlock()
 
-	for interval := range intervals {
-		b.mu.Lock()
-		already := st.warmed[interval]
-		b.mu.Unlock()
-		if already {
-			continue
-		}
-		series, err := b.client.TimeSeries(ctx, symbol, interval, 300)
+	for _, interval := range intervals {
+		rows, err := b.client.FreshTimeSeries(ctx, symbol, interval, warmBars)
 		if err != nil {
 			return err
 		}
+		now := b.now().UTC()
+		bars := completedBars(rows, interval, now)
 		b.mu.Lock()
-		if st.warmed[interval] {
-			b.mu.Unlock()
-			continue
-		}
 		st.warming = true
-		for _, v := range series {
-			b.applyCloseLocked(st, interval, v.Close)
-		}
+		st.history[interval] = mergeHistory(st.history[interval], bars)
 		st.warmed[interval] = true
+		b.recomputeLocked(st, interval)
 		st.warming = false
 		b.mu.Unlock()
-		b.log.Info("warmed indicators", "symbol", symbol, "interval", interval, "candles", len(series))
+		if b.log != nil {
+			b.log.Info("warmed indicators", "symbol", symbol, "interval", interval, "candles", len(bars))
+		}
+		// The API lags the clock, so the last completed bar is often not published
+		// yet; fetch it once it is, or indicators would skip a bar.
+		dur := IntervalDurations[interval]
+		lastDone := bucketStart(now, dur).Add(-dur)
+		if n := len(bars); n == 0 || bars[n-1].start.Before(lastDone) {
+			b.scheduleReconcile(symbol, interval, lastDone, 0)
+		}
 	}
 	return nil
 }
 
-// OnTick updates candles/indicators and returns current indicator snapshot values.
-func (b *StreamBook) OnTick(symbol string, price float64, ts time.Time) map[string]float64 {
+// InvalidateWarm marks all intervals cold so the next tick re-seeds from REST
+// (WebSocket reconnect after a machine stop/start or network gap).
+func (b *StreamBook) InvalidateWarm() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, st := range b.symbols {
+		st.warmed = map[string]bool{}
+	}
+}
+
+// OnTick updates candles and returns the current indicator snapshot. A closed
+// candle enters the history with its streamed close immediately (no REST call on
+// the tick path) and is replaced by the API close in the background.
+func (b *StreamBook) OnTick(_ context.Context, symbol string, price float64, ts time.Time) map[string]float64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	st := b.getLocked(symbol)
-	if st.warming {
-		// Avoid applying a live close on top of an in-progress historical warm-up.
-		st.lastPx = price
-		st.lastTS = ts
-		return b.snapshotLocked(st)
-	}
 	st.lastPx = price
 	st.lastTS = ts
-
-	// Ensure default builders for common intervals exist once any stream rule uses them.
-	for _, interval := range []string{"1min", "5min", "1h"} {
-		if _, ok := st.builders[interval]; !ok && len(st.inds) > 0 {
-			// only create if some indicator needs it
-			need := false
-			for _, slot := range st.inds {
-				if slot.interval == interval {
-					need = true
-					break
-				}
-			}
-			if need {
-				st.builders[interval] = NewCandleBuilder(interval)
-			}
-		}
+	if st.warming {
+		return b.snapshotLocked(st)
 	}
-
-	for interval, builder := range st.builders {
-		closed, ok := builder.Add(price, ts)
-		if ok && closed != nil {
-			b.applyCloseLocked(st, interval, closed.Close)
+	for _, builder := range st.builders {
+		if builder.has && bucketStart(ts, builder.dur).Before(builder.start) {
+			b.correctClosedLocked(st, builder.Interval, bucketStart(ts, builder.dur), price)
+			continue
+		}
+		c, ok := builder.Add(price, ts)
+		if !ok || c == nil {
+			continue
+		}
+		st.history[c.Interval] = appendBar(st.history[c.Interval], bar{start: c.Start, close: c.Close})
+		b.recomputeLocked(st, c.Interval)
+		if b.liveAPI(symbol) {
+			b.scheduleReconcile(symbol, c.Interval, c.Start, c.Close)
 		}
 	}
 	return b.snapshotLocked(st)
 }
 
-func (b *StreamBook) applyCloseLocked(st *symbolState, interval string, close float64) {
-	for key, slot := range st.inds {
-		if slot.interval != interval {
+// correctClosedLocked applies a late price for an already-closed candle as a
+// correction to that candle's close, rather than as a tick in a new candle.
+func (b *StreamBook) correctClosedLocked(st *symbolState, interval string, start time.Time, price float64) {
+	hist := st.history[interval]
+	for i := len(hist) - 1; i >= 0; i-- {
+		if hist[i].start.Equal(start) {
+			hist[i].close = price
+			b.recomputeLocked(st, interval)
+			return
+		}
+		if hist[i].start.Before(start) {
+			return
+		}
+	}
+}
+
+// scheduleReconcile fetches recent bars after each of ReconcileDelays until the
+// API has published the bar starting at want, then makes the API authoritative for
+// the fetched range and recomputes. Attempts are skipped (not queued) when the
+// minute's credit budget is mostly spent, so the stream never waits on credits.
+func (b *StreamBook) scheduleReconcile(symbol, interval string, want time.Time, streamClose float64) {
+	if len(b.ReconcileDelays) == 0 {
+		return
+	}
+	var attempt func(i int)
+	attempt = func(i int) {
+		if i >= len(b.ReconcileDelays) {
+			b.reconcileErrors.Add(1)
+			if b.log != nil {
+				b.log.Warn("candle not published by API; keeping stream close",
+					"symbol", symbol, "interval", interval, "bar", want)
+			}
+			return
+		}
+		time.AfterFunc(b.ReconcileDelays[i], func() {
+			if !b.creditsAvailable(reconcileMaxShare) {
+				b.reconcileSkips.Add(1)
+				attempt(i + 1)
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			rows, err := b.client.FreshTimeSeries(ctx, symbol, interval, reconcileBars)
+			cancel()
+			if err != nil {
+				attempt(i + 1)
+				return
+			}
+			bars := completedBars(rows, interval, b.now().UTC())
+			apiClose, found := 0.0, false
+			for _, r := range bars {
+				if r.start.Equal(want) {
+					apiClose, found = r.close, true
+				}
+			}
+			if !found {
+				attempt(i + 1)
+				return
+			}
+			b.reconciles.Add(1)
+			if streamClose != 0 {
+				drift := math.Abs(streamClose-apiClose) / math.Abs(apiClose) * 100
+				b.noteDrift(drift)
+				if drift > 0.01 && b.log != nil {
+					b.log.Info("reconciled candle close", "symbol", symbol, "interval", interval,
+						"stream", streamClose, "api", apiClose, "drift_pct", drift)
+				}
+			}
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			st, ok := b.symbols[symbol]
+			if !ok {
+				return
+			}
+			st.history[interval] = mergeHistory(st.history[interval], bars)
+			b.recomputeLocked(st, interval)
+		})
+	}
+	attempt(0)
+}
+
+func (b *StreamBook) creditsAvailable(share float64) bool {
+	if b.client == nil || b.client.credits == nil {
+		return true
+	}
+	c := b.client.credits
+	return float64(c.Used()+1) <= float64(c.Budget())*share
+}
+
+func (b *StreamBook) noteDrift(pct float64) {
+	v := int64(pct * 1e6)
+	for {
+		cur := b.maxDriftMicro.Load()
+		if v <= cur || b.maxDriftMicro.CompareAndSwap(cur, v) {
+			return
+		}
+	}
+}
+
+// ReconcileStats is exposed on /metrics.
+type ReconcileStats struct {
+	Reconciles     int64   `json:"reconciles"`
+	Skips          int64   `json:"skips"`
+	Errors         int64   `json:"errors"`
+	MaxCloseDriftP float64 `json:"max_stream_vs_api_close_drift_pct"`
+}
+
+func (b *StreamBook) ReconcileStats() ReconcileStats {
+	if b == nil {
+		return ReconcileStats{}
+	}
+	return ReconcileStats{
+		Reconciles:     b.reconciles.Load(),
+		Skips:          b.reconcileSkips.Load(),
+		Errors:         b.reconcileErrors.Load(),
+		MaxCloseDriftP: float64(b.maxDriftMicro.Load()) / 1e6,
+	}
+}
+
+// recomputeLocked rebuilds every indicator on interval from the close history.
+func (b *StreamBook) recomputeLocked(st *symbolState, interval string) {
+	hist := st.history[interval]
+	for key, spec := range st.specs {
+		if spec.interval != interval {
 			continue
 		}
-		var v float64
-		switch {
-		case slot.sma != nil:
-			v = slot.sma.Update(close)
-			slot.ready = slot.sma.ready
-		case slot.ema != nil:
-			v = slot.ema.Update(close)
-			slot.ready = slot.ema.ready
-		case slot.rsi != nil:
-			v = slot.rsi.Update(close)
-			slot.ready = slot.rsi.ready
-		case slot.roc != nil:
-			v = slot.roc.Update(close)
-			slot.ready = slot.roc.ready
-		case slot.macd != nil:
-			v, _, _ = slot.macd.Update(close)
-			slot.ready = slot.macd.ready
-		case slot.bbands != nil:
-			v, _, _ = slot.bbands.Update(close)
-			slot.ready = slot.bbands.ready
-		}
-		if !math.IsNaN(v) {
-			slot.last = v
-		}
-		st.inds[key] = slot
+		v, ready := computeIndicator(spec, hist)
+		st.inds[key] = indicatorSlot{last: v, ready: ready}
 	}
+}
+
+func computeIndicator(spec indicatorSpec, hist []bar) (float64, bool) {
+	p := spec.period
+	v := math.NaN()
+	switch spec.name {
+	case "sma":
+		ind := NewSMA(p)
+		for _, h := range hist {
+			v = ind.Update(h.close)
+		}
+		return v, ind.ready && !math.IsNaN(v)
+	case "ema":
+		ind := NewEMA(p)
+		for _, h := range hist {
+			v = ind.Update(h.close)
+		}
+		return v, ind.ready && !math.IsNaN(v)
+	case "rsi":
+		if p == 0 {
+			p = 14
+		}
+		ind := NewRSI(p)
+		for _, h := range hist {
+			v = ind.Update(h.close)
+		}
+		return v, ind.ready && !math.IsNaN(v)
+	case "roc":
+		if p == 0 {
+			p = 9
+		}
+		ind := NewROC(p)
+		for _, h := range hist {
+			v = ind.Update(h.close)
+		}
+		return v, ind.ready && !math.IsNaN(v)
+	case "macd":
+		ind := NewMACD(int(spec.params["fast_period"]), int(spec.params["slow_period"]), int(spec.params["signal_period"]))
+		for _, h := range hist {
+			line, signal, histo := ind.Update(h.close)
+			switch spec.output {
+			case "macd_signal":
+				v = signal
+			case "macd_hist":
+				v = histo
+			default:
+				v = line
+			}
+		}
+		return v, ind.ready && !math.IsNaN(v)
+	case "bbands":
+		if p == 0 {
+			p = 20
+		}
+		sd := spec.params["sd"]
+		if sd == 0 {
+			sd = 2
+		}
+		ind := NewBBands(p, sd)
+		for _, h := range hist {
+			mid, upper, lower := ind.Update(h.close)
+			switch spec.output {
+			case "middle_band":
+				v = mid
+			case "lower_band":
+				v = lower
+			default:
+				v = upper
+			}
+		}
+		return v, ind.ready && !math.IsNaN(v)
+	}
+	return math.NaN(), false
+}
+
+// completedBars converts API rows to bars, keeping only bars fully closed at now.
+func completedBars(rows []TimeSeriesValue, interval string, now time.Time) []bar {
+	dur, ok := IntervalDurations[interval]
+	if !ok {
+		dur = time.Minute
+	}
+	out := make([]bar, 0, len(rows))
+	for _, r := range rows {
+		start, ok := parseSeriesTime(r.Datetime)
+		if !ok || r.Close == 0 {
+			continue
+		}
+		if start.Add(dur).After(now) {
+			continue // still forming
+		}
+		out = append(out, bar{start: start, close: r.Close})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].start.Before(out[j].start) })
+	return out
+}
+
+func parseSeriesTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// mergeHistory makes the API authoritative over its covered range: history older than
+// the first API bar is kept, everything from it onward is replaced by API bars, and
+// stream bars newer than the last API bar are appended. Replacing the whole range
+// (rather than matching starts) also tolerates bar alignments that differ from ours.
+func mergeHistory(hist, api []bar) []bar {
+	if len(api) == 0 {
+		return hist
+	}
+	first, last := api[0].start, api[len(api)-1].start
+	out := make([]bar, 0, len(hist)+len(api))
+	for _, h := range hist {
+		if h.start.Before(first) {
+			out = append(out, h)
+		}
+	}
+	out = append(out, api...)
+	for _, h := range hist {
+		if h.start.After(last) {
+			out = append(out, h)
+		}
+	}
+	if len(out) > maxHistoryBars {
+		out = out[len(out)-maxHistoryBars:]
+	}
+	return out
+}
+
+func appendBar(hist []bar, nb bar) []bar {
+	if n := len(hist); n > 0 && !nb.start.After(hist[n-1].start) {
+		if nb.start.Equal(hist[n-1].start) {
+			hist[n-1] = nb
+		}
+		return hist
+	}
+	hist = append(hist, nb)
+	if len(hist) > maxHistoryBars {
+		hist = hist[len(hist)-maxHistoryBars:]
+	}
+	return hist
+}
+
+func containsString(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *StreamBook) snapshotLocked(st *symbolState) map[string]float64 {
@@ -282,7 +560,7 @@ func (b *StreamBook) Stats() (symbols, indicators int) {
 	defer b.mu.Unlock()
 	symbols = len(b.symbols)
 	for _, st := range b.symbols {
-		indicators += len(st.inds)
+		indicators += len(st.specs)
 	}
 	return symbols, indicators
 }

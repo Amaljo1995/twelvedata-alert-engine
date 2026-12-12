@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Supported intervals for indicators (stream + daily).
@@ -34,8 +35,25 @@ type Indicator struct {
 	Name       string
 	Interval   string
 	TimePeriod int
+	// Output picks one line of a multi-line indicator (macd, bbands); empty for
+	// single-line indicators. Always set to the canonical line after parsing.
+	Output string
+	// Params are numeric indicator parameters other than time_period
+	// (macd fast/slow/signal_period, bbands sd), forwarded to Twelve Data.
+	Params map[string]float64
 	// Extra params forwarded to Twelve Data indicator endpoints (e.g. sd for bbands).
 	Extra map[string]any
+}
+
+// IndicatorOutputs lists the lines of multi-line indicators; the first is the default.
+var IndicatorOutputs = map[string][]string{
+	"macd":   {"macd", "macd_signal", "macd_hist"},
+	"bbands": {"upper_band", "middle_band", "lower_band"},
+}
+
+var indicatorParams = map[string][]string{
+	"macd":   {"fast_period", "slow_period", "signal_period"},
+	"bbands": {"sd"},
 }
 
 // ParseCondition validates and parses a rule condition.
@@ -51,14 +69,32 @@ func ParseCondition(raw json.RawMessage) (*Node, error) {
 	if !ok {
 		return nil, fmt.Errorf("condition must be an object")
 	}
-	return parseNode(m)
+	return parseNode(m, 1)
 }
 
-func parseNode(m map[string]any) (*Node, error) {
-	if all, ok := m["all"]; ok {
-		arr, ok := all.([]any)
+// Bounds on condition trees: generous for real rules, but they stop one request
+// from making every tick evaluate a huge or deeply recursive tree.
+const (
+	MaxDepth      = 64
+	MaxGroupWidth = 500
+)
+
+func parseNode(m map[string]any, depth int) (*Node, error) {
+	if depth > MaxDepth {
+		return nil, fmt.Errorf("condition: nesting deeper than %d levels", MaxDepth)
+	}
+	_, hasAll := m["all"]
+	_, hasAny := m["any"]
+	if hasAll && hasAny {
+		return nil, fmt.Errorf("condition: cannot combine \"all\" and \"any\" in the same node; use one combinator")
+	}
+	if hasAll {
+		arr, ok := m["all"].([]any)
 		if !ok || len(arr) == 0 {
 			return nil, fmt.Errorf("all must be a non-empty array")
+		}
+		if len(arr) > MaxGroupWidth {
+			return nil, fmt.Errorf("all: at most %d entries allowed; got %d", MaxGroupWidth, len(arr))
 		}
 		n := &Node{}
 		for i, item := range arr {
@@ -66,7 +102,7 @@ func parseNode(m map[string]any) (*Node, error) {
 			if !ok {
 				return nil, fmt.Errorf("all[%d] must be an object", i)
 			}
-			cn, err := parseNode(child)
+			cn, err := parseNode(child, depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("all[%d]: %w", i, err)
 			}
@@ -74,10 +110,13 @@ func parseNode(m map[string]any) (*Node, error) {
 		}
 		return n, nil
 	}
-	if anyv, ok := m["any"]; ok {
-		arr, ok := anyv.([]any)
+	if hasAny {
+		arr, ok := m["any"].([]any)
 		if !ok || len(arr) == 0 {
 			return nil, fmt.Errorf("any must be a non-empty array")
+		}
+		if len(arr) > MaxGroupWidth {
+			return nil, fmt.Errorf("any: at most %d entries allowed; got %d", MaxGroupWidth, len(arr))
 		}
 		n := &Node{}
 		for i, item := range arr {
@@ -85,7 +124,7 @@ func parseNode(m map[string]any) (*Node, error) {
 			if !ok {
 				return nil, fmt.Errorf("any[%d] must be an object", i)
 			}
-			cn, err := parseNode(child)
+			cn, err := parseNode(child, depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("any[%d]: %w", i, err)
 			}
@@ -139,10 +178,16 @@ func parseOperand(m map[string]any) (*Operand, error) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	knownHits := make([]string, 0, 2)
 	for _, name := range KnownOperands() {
-		if !hasKey(m, name) {
-			continue
+		if hasKey(m, name) {
+			knownHits = append(knownHits, name)
 		}
+	}
+	if len(knownHits) > 1 {
+		return nil, fmt.Errorf("operand must have exactly one key; got %s", strings.Join(knownHits, " and "))
+	}
+	for _, name := range knownHits {
 		kind, ok := lookupOperand(name)
 		if !ok {
 			continue
@@ -154,10 +199,15 @@ func parseOperand(m map[string]any) (*Operand, error) {
 	}
 	return nil, fmt.Errorf("unknown operand %q; expected one of: %s", keys[0], expectedOperands())
 }
+
 func parseIndicator(m map[string]any) (*Indicator, error) {
 	name, _ := m["name"].(string)
 	if name == "" {
 		return nil, fmt.Errorf("indicator.name is required")
+	}
+	nameLower := strings.ToLower(name)
+	if !SupportedIndicatorNames[nameLower] {
+		return nil, fmt.Errorf("indicator.name %q is unknown; expected one of: %s", name, expectedIndicatorNames())
 	}
 	interval, _ := m["interval"].(string)
 	if interval == "" {
@@ -172,16 +222,79 @@ func parseIndicator(m map[string]any) (*Indicator, error) {
 		if err != nil {
 			return nil, fmt.Errorf("indicator.time_period must be a number")
 		}
+		if f <= 0 || f != float64(int(f)) {
+			return nil, fmt.Errorf("indicator.time_period must be a positive integer")
+		}
+		if f > 5000 {
+			return nil, fmt.Errorf("indicator.time_period out of range (max 5000)")
+		}
 		tp = int(f)
+	} else if indicatorNeedsTimePeriod(nameLower) {
+		return nil, fmt.Errorf("indicator.time_period must be a positive integer")
+	}
+	if v, ok := m["sd"]; ok {
+		f, err := asFloat(v)
+		if err != nil {
+			return nil, fmt.Errorf("indicator.sd must be a number")
+		}
+		if f <= 0 || f > 10 {
+			return nil, fmt.Errorf("indicator.sd out of range")
+		}
+	}
+	output, err := parseIndicatorOutput(nameLower, m["output"])
+	if err != nil {
+		return nil, err
+	}
+	params := map[string]float64{}
+	for _, k := range indicatorParams[nameLower] {
+		v, ok := m[k]
+		if !ok {
+			continue
+		}
+		f, err := asFloat(v)
+		if err != nil || f <= 0 || f > 5000 {
+			return nil, fmt.Errorf("indicator.%s must be a positive number", k)
+		}
+		if k != "sd" && f != float64(int(f)) {
+			return nil, fmt.Errorf("indicator.%s must be a positive integer", k)
+		}
+		params[k] = f
 	}
 	extra := map[string]any{}
 	for k, v := range m {
-		if k == "name" || k == "interval" || k == "time_period" {
+		if k == "name" || k == "interval" || k == "time_period" || k == "output" {
 			continue
 		}
 		extra[k] = v
 	}
-	return &Indicator{Name: name, Interval: interval, TimePeriod: tp, Extra: extra}, nil
+	return &Indicator{Name: nameLower, Interval: interval, TimePeriod: tp, Output: output, Params: params, Extra: extra}, nil
+}
+
+func parseIndicatorOutput(name string, raw any) (string, error) {
+	lines := IndicatorOutputs[name]
+	if raw == nil {
+		if len(lines) > 0 {
+			return lines[0], nil
+		}
+		return "", nil
+	}
+	out, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("indicator.output: expected string")
+	}
+	out = strings.ToLower(out)
+	if len(lines) == 0 {
+		if out == name {
+			return "", nil
+		}
+		return "", fmt.Errorf("indicator.output %q is unknown for %s; it has a single line (%s)", out, name, name)
+	}
+	for _, l := range lines {
+		if out == l {
+			return out, nil
+		}
+	}
+	return "", fmt.Errorf("indicator.output %q is unknown for %s; expected one of: %s", out, name, strings.Join(lines, ", "))
 }
 
 func hasKey(m map[string]any, k string) bool {
