@@ -18,6 +18,7 @@ type Client struct {
 	baseURL string
 	http    *http.Client
 	credits *CreditLimiter
+	series  *SeriesCache
 	local   *LocalStore
 	log     *slog.Logger
 }
@@ -28,6 +29,7 @@ func NewClient(apiKey string, credits *CreditLimiter, local *LocalStore, log *sl
 		baseURL: "https://api.twelvedata.com",
 		http:    &http.Client{Timeout: 30 * time.Second},
 		credits: credits,
+		series:  NewSeriesCache(DefaultSeriesTTL),
 		local:   local,
 		log:     log,
 	}
@@ -106,12 +108,11 @@ func (c *Client) TimeSeries(ctx context.Context, symbol, interval string, output
 	return c.fetchTimeSeries(ctx, symbol, interval, outputSize)
 }
 
-func (c *Client) fetchTimeSeries(ctx context.Context, symbol, interval string, outputSize int) ([]TimeSeriesValue, error) {
-	if c.apiKey == "" {
-		return nil, fmt.Errorf("no local candles for %s and TWELVEDATA_API_KEY not set", symbol)
-	}
+func (c *Client) upstreamTimeSeries(ctx context.Context, symbol, interval string, outputSize int) ([]TimeSeriesValue, error) {
 	for {
-		c.credits.Take(1)
+		if err := c.credits.TakeContext(ctx, 1); err != nil {
+			return nil, err
+		}
 		u, _ := url.Parse(c.baseURL + "/time_series")
 		q := u.Query()
 		q.Set("symbol", symbol)
@@ -132,12 +133,11 @@ func (c *Client) fetchTimeSeries(ctx context.Context, symbol, interval string, o
 	}
 }
 
-func (c *Client) fetchIndicator(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int) ([]TimeSeriesValue, error) {
-	if c.apiKey == "" {
-		return nil, fmt.Errorf("no local indicator data for %s %s and TWELVEDATA_API_KEY not set", symbol, name)
-	}
+func (c *Client) upstreamIndicator(ctx context.Context, symbol, name, interval string, timePeriod, outputSize int) ([]TimeSeriesValue, error) {
 	for {
-		c.credits.Take(1)
+		if err := c.credits.TakeContext(ctx, 1); err != nil {
+			return nil, err
+		}
 		u, _ := url.Parse(c.baseURL + "/" + name)
 		q := u.Query()
 		q.Set("symbol", symbol)

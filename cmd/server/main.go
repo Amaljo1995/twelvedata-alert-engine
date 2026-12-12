@@ -59,6 +59,7 @@ func serveCmd() *cobra.Command {
 
 			credits := market.NewCreditLimiter(cfg.CreditBudget)
 			td := market.NewClient(cfg.TwelveDataAPIKey, credits, local, log)
+			td.SetSeriesTTL(cfg.SeriesCacheTTL)
 
 			ruleRepo := rule.NewRepository(db)
 			alertRepo := alert.NewRepository(db)

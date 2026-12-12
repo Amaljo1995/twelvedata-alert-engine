@@ -34,6 +34,8 @@ Load test (per-symbol index / bounded memory):
 make loadtest
 ```
 
+Credits under load (mock upstream, no API key needed): `make creditstest`
+
 Deploy (Fly.io, always-on + volume for SQLite):
 
 ```bash
@@ -54,7 +56,7 @@ UI: `/` · OpenAPI: `/openapi.yaml` · Health: `/healthz`
 | 4 Stream indicators | **Done (local)** | Candles from ticks (1min/5min/1h); incremental sma/ema/rsi/macd/bbands/roc; warm-up from `/time_series` when keyed; fixture math within 0.5% |
 | 5 Scale | **Partial** | Per-symbol `rule_symbols` index; loadtest creates 2k rules + 2k EVAL ticks; heap stayed low |
 | 6 Fundamentals | **Done** | Public F01–F03 pass |
-| 7 Credits under load | **Groundwork** | 610/min limiter; waits until next minute on exhaustion/429 |
+| 7 Credits under load | **Done** | 610/min UTC-minute limiter + series cache/coalescing; `cmd/creditstest`: 15k requests → 1,000 credits, max 610 in any minute |
 | 8 News/earnings | **Partial** | Earnings via `field` paths; any `field` endpoint (incl. news) resolves through the same fundamentals client |
 | 9 UI | **Done** | Templates for common rules; active list; live alerts |
 
@@ -76,10 +78,52 @@ UI: `/` · OpenAPI: `/openapi.yaml` · Health: `/healthz`
 ## How credits are spent
 
 - Every Twelve Data REST call costs 1 credit (`/time_series`, indicators, fundamentals, …).
-- `market.CreditLimiter` enforces 610/minute.
-- On exhaustion or HTTP 429 the client **waits until the next UTC minute** (no tight retry loop).
+- `market.CreditLimiter` enforces **610 credits per UTC minute** (fixed window, like Twelve Data's counter).
+  When a window is full, `Take` blocks until the next UTC minute starts. It sleeps for the time
+  left in the window, not a full minute, and there is no tight retry loop. An upstream HTTP 429 or
+  "run out of API credits" reply also waits for the next minute.
+- `market.SeriesCache` (`app/market/series_cache.go`) sits in front of every `/time_series` and
+  indicator fetch:
+  - **Coalescing:** concurrent requests for the same series share one in-flight upstream call.
+  - **TTL cache:** daily+ series are reused for `SERIES_CACHE_TTL` (default 30m) and always expire
+    at the next UTC midnight. Intraday series live at most one bar.
+  - **Batching by size:** Twelve Data charges per call, not per row. Daily fetches therefore ask for
+    at least 500 rows (larger requests round up to 1000/2500/5000), and every backtest `days` value
+    up to about 460 is sliced from that one response.
+  - Cache key: endpoint + symbol + interval (+ `time_period` for indicators). Errors are never cached.
 - WebSocket ticks do not consume REST credits.
-- `evals/public_candles.json` covers public daily/fundamentals without burning credits.
+- `evals/public_candles.json` covers public daily/fundamentals without burning credits (local
+  candles bypass the client entirely).
+
+### Measured under load (`cmd/creditstest`)
+
+`cmd/creditstest` sends a burst of simulated users' daily backtests (`/time_series`, plus `rsi(14)`
+for half of them, with random `days` of 7–365) through the real `market.Client`. The client talks to
+an in-process mock Twelve Data server, so no API key is used and no real credits are spent. The mock
+counts upstream hits per UTC minute on its own, which cross-checks the limiter's figures.
+
+```bash
+make creditstest                                              # 610/min, 500 users x 500 symbols
+CREDIT_BUDGET=50 go run ./cmd/creditstest -users 200 -symbols 60 -requests 10
+go run ./cmd/creditstest -budget 50 -window 5s -users 200 -symbols 60 -requests 10   # ~10s demo
+```
+
+| Run | Users | Symbols | Requests | Credits spent | Unique fetches | Max credits in any minute | Duration |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `CREDIT_BUDGET=610` (default) | 500 | 500 | 15,057 | 1,000 | 1,000 | **610** (610 + 390) | 43.0s |
+| `CREDIT_BUDGET=610`, heavy | 1,000 | 1,000 | 30,020 | 2,000 | 2,000 | **610** (610 × 3 + 170) | 175.1s |
+| `CREDIT_BUDGET=50` | 200 | 60 | 3,052 | 120 | 120 | **50** (50 + 50 + 20) | 99.3s |
+| `-budget 50 -window 5s` | 200 | 60 | 3,052 | 120 | 120 | **50 per 5s** | 8.7s |
+
+- The cache and coalescing cut credits by 93–96% versus one call per request. Credits spent equals
+  the number of distinct series exactly (500 symbols × {time_series, rsi} = 1,000).
+- Even when the burst needs more than 610 unique fetches, no UTC minute goes over budget. The
+  overflow waits for the next minute, and the mock-side count matches the limiter in every window.
+- Duration depends on where in the minute the burst starts, because the windows are wall-clock
+  aligned.
+- Unit tests: `app/market/credits_test.go` injects a fake clock to prove wait-until-next-minute (for
+  example, 18.01s at :42), the budget holding under 2,000 concurrent takers, and that cancellation
+  spends nothing. `app/market/series_cache_test.go` shows 200 concurrent backtests costing 1 credit.
 
 ## API
 
@@ -103,3 +147,4 @@ Machine-readable schema: `/openapi.yaml`.
 | `FEED_URL` | WebSocket URL |
 | `CANDLES_PATH` | Local candles JSON |
 | `CREDIT_BUDGET` | Per-minute REST budget (default 610) |
+| `SERIES_CACHE_TTL` | Reuse window for daily `/time_series` + indicator responses (default `30m`; `0` = coalescing only) |
