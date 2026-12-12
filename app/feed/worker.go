@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amal-jose/hackathon-alert-engine/app/engine"
@@ -26,6 +27,9 @@ type Worker struct {
 	subscribed  map[string]bool
 	connected   bool
 	connectedAt time.Time
+
+	// receiveTimeFallbacks: WS ticks where minute-bucketed exchange ts was stale (>2s); use receive time for triggered_at.
+	receiveTimeFallbacks atomic.Uint64
 }
 
 func NewWorker(apiKey, feedURL string, rules *rule.Repository, eng *engine.Service, reconnect time.Duration, log *slog.Logger) *Worker {
@@ -47,6 +51,14 @@ func (w *Worker) Connected() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.connected
+}
+
+// ReceiveTimeFallbacks counts ticks that used local receive time instead of a stale minute quote timestamp.
+func (w *Worker) ReceiveTimeFallbacks() uint64 {
+	if w == nil {
+		return 0
+	}
+	return w.receiveTimeFallbacks.Load()
 }
 
 func (w *Worker) Run(ctx context.Context) {
@@ -255,6 +267,7 @@ func (w *Worker) handleMessage(ctx context.Context, data []byte) {
 	// coarse and lagging, use receive time so triggered_at≈detection (level 5 <1s).
 	if ts.Truncate(time.Minute).Equal(ts) && now.Sub(ts) > 2*time.Second {
 		ts = now
+		w.receiveTimeFallbacks.Add(1)
 	}
 	if ts.After(now) {
 		ts = now
