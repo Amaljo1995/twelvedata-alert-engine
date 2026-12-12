@@ -116,7 +116,7 @@ func (w *Worker) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	w.mu.Lock()
 	w.connected = true
 	w.connectedAt = time.Now()
@@ -313,10 +313,11 @@ func fmtFloat(s string, f *float64) (int, error) {
 	if s == "" {
 		return 0, errParse
 	}
-	if s[0] == '-' {
+	switch s[0] {
+	case '-':
 		sign = -1
 		i++
-	} else if s[0] == '+' {
+	case '+':
 		i++
 	}
 	dot := false

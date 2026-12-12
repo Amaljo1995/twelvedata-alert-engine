@@ -23,7 +23,7 @@ func TestApplyEvalTicksConcurrentSameSymbolNoDuplicates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	rules := []Rule{{
 		RuleID: "r1", UserID: "u", Name: "n", Symbols: []string{"EVAL:SAME"},
 		Condition: json.RawMessage(`{"left":{"price":{}},"op":"gt","right":{"value":100}}`),

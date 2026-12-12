@@ -69,7 +69,7 @@ func main() {
 				if err != nil {
 					return
 				}
-				resp.Body.Close()
+				_ = resp.Body.Close()
 				if resp.StatusCode == 201 {
 					atomic.AddInt64(&created, 1)
 				}
@@ -114,7 +114,7 @@ func main() {
 					Error    string `json:"error"`
 				}
 				_ = json.NewDecoder(resp.Body).Decode(&out)
-				resp.Body.Close()
+				_ = resp.Body.Close()
 				if resp.StatusCode >= 300 {
 					httpErrs++
 					if httpErrs <= 3 {

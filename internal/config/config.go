@@ -3,6 +3,7 @@ package config
 import (
 	"bufio"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,11 +27,11 @@ type Config struct {
 // LoadDotEnv loads KEY=VALUE pairs from path into the process env if not already set.
 // Secrets must live in a gitignored file; values are never logged.
 func LoadDotEnv(path string) {
-	f, err := os.Open(path)
+	f, err := os.Open(filepath.Clean(path)) // #nosec G304 -- fixed .env path chosen by the operator
 	if err != nil {
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())

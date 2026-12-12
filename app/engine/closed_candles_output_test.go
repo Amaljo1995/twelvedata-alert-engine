@@ -53,7 +53,7 @@ func TestStreamMACDCrossesSignal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	cond := json.RawMessage(`{"left":{"indicator":{"name":"macd","interval":"1min"}},"op":"crosses_above","right":{"indicator":{"name":"macd","interval":"1min","output":"macd_signal"}}}`)
 	rules := []Rule{{RuleID: "mx", UserID: "u", Name: "n", Symbols: []string{"EVAL:MACDX"}, Condition: cond}}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))

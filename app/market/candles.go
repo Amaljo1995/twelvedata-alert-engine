@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 )
@@ -23,7 +24,7 @@ type LocalStore struct {
 }
 
 func LoadLocalCandles(path string) (*LocalStore, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(filepath.Clean(path)) // #nosec G304 -- operator-configured CANDLES_PATH
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +81,7 @@ func toFloat(v any) (float64, error) {
 // FieldValue resolves paths like earnings.earnings.0.surprise_prc against a JSON object.
 func FieldValue(root any, path string) (float64, bool) {
 	parts := splitPath(path)
-	var cur any = root
+	cur := root
 	for _, p := range parts {
 		switch node := cur.(type) {
 		case map[string]any:

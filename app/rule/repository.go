@@ -48,7 +48,7 @@ SELECT rule_id, user_id, name, symbols_json, condition_json FROM rules WHERE use
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Rule
 	for rows.Next() {
 		var rule Rule
@@ -112,7 +112,7 @@ WHERE rs.symbol = ?`, symbol)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Rule
 	for rows.Next() {
 		var rule Rule
@@ -132,7 +132,7 @@ func (r *Repository) AllSymbols(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var s string

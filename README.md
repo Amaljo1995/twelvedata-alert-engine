@@ -154,7 +154,7 @@ Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
   depth 64, 500 entries per `all`/`any`, backtest `days` 1–5000.
 - The HTTP server sets read, read-header and idle timeouts plus `MaxHeaderBytes`. There is
   deliberately no write timeout, because a backtest can wait for the next credit window.
-- 429 waits honour the request context. `golangci-lint` is clean, including gosec and noctx.
+- 429 waits honour the request context. `golangci-lint` v2 is clean, including gosec and noctx.
 
 ### UI (level 9)
 
@@ -288,7 +288,7 @@ No unused “future” interfaces — packages only expose layers they use (`con
 - HTTP: `gin.New()` + explicit `Recovery` + request logging (`log/slog`) — never `gin.Default()`.
 - Logging: `log/slog` only in the server path.
 - Tests: stdlib `testing` only (no testify). Prefer stdlib before third-party deps.
-- Quality gate: `gofmt`, `go test -race ./...`, `golangci-lint run ./...` (default config) — all clean.
+- Quality gate: `gofmt`, `go test -race ./...`, `golangci-lint run ./...` (v2, default config, no issue caps; also with gosec, noctx and bodyclose enabled) — all clean.
 
 ## Env
 

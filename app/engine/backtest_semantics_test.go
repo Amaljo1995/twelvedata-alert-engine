@@ -20,7 +20,7 @@ func testEngineWithCandles(t *testing.T, candles map[string][]market.Candle) *Se
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	local := &market.LocalStore{Candles: candles}
 	client := market.NewClient("", market.NewCreditLimiter(610), local, log)

@@ -19,7 +19,7 @@ func TestValidateEvalTicksRejectsNonPositivePrice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	svc := NewService(memRules{}, alert.NewRepository(db), alert.NewFireStateRepo(db), alert.NewEvalTickRepo(db), nil, log)
 
@@ -43,7 +43,7 @@ func TestLatencyUsesReceivedAtNotEvalTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	cond := []byte(`{"left":{"price":{}},"op":"gt","right":{"value":0}}`)
 	rules := memRules{rules: []Rule{{
 		RuleID: "r1", UserID: "u", Name: "n", Symbols: []string{"EVAL:LAT"}, Condition: cond,

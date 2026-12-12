@@ -58,7 +58,7 @@ func TestFireStateSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db2.Close()
+	defer func() { _ = db2.Close() }()
 	ruleRepo2 := rule.NewRepository(db2)
 	alertRepo2 := alert.NewRepository(db2)
 	fireRepo2 := alert.NewFireStateRepo(db2)

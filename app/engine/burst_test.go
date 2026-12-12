@@ -21,7 +21,7 @@ func TestApplyEvalTicksBurstUnderOneSecond(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	const batches = 10
 	const ticksPerBatch = 24

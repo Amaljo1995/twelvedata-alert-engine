@@ -39,7 +39,7 @@ FROM alerts WHERE user_id=? AND detected_at >= ? ORDER BY detected_at ASC`, user
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var out []Alert
 	for rows.Next() {
 		var a Alert

@@ -45,7 +45,7 @@ func TestTickToAlertLatencyPercentiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	cond := json.RawMessage(`{"left":{"price":{}},"op":"gt","right":{"value":0}}`)
 	rules := memRules{rules: []Rule{{

@@ -27,7 +27,7 @@ func TestCreateRuleValidation400(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	eng := engine.NewService(EngineSource{Repo: NewRepository(db)}, alert.NewRepository(db), alert.NewFireStateRepo(db), alert.NewEvalTickRepo(db), nil, log)
 	svc := NewService(NewRepository(db), eng)
