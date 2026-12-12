@@ -8,8 +8,8 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # Configuration with defaults
-FLY_APP_NAME="${FLY_APP_NAME:-alert-engine}"
-FLY_REGION="${FLY_REGION:-sjc}"
+FLY_APP_NAME="${FLY_APP_NAME:-td-alerts-amaljose}"
+FLY_REGION="${FLY_REGION:-fra}"
 ENV_FILE="${ENV_FILE:-.env}"
 
 echo "================================================"

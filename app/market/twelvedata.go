@@ -26,6 +26,10 @@ type Client struct {
 	log     *slog.Logger
 
 	fundamentals *TTLCache
+
+	// Optional hooks for tests (429 wait). Defaults: time.Now / sleepCtx.
+	now   func() time.Time
+	sleep func(context.Context, time.Duration) error
 }
 
 func NewClient(apiKey string, credits *CreditLimiter, local *LocalStore, log *slog.Logger) *Client {
@@ -39,6 +43,8 @@ func NewClient(apiKey string, credits *CreditLimiter, local *LocalStore, log *sl
 		log:     log,
 
 		fundamentals: NewTTLCache(FundamentalsTTL, fundamentalsCacheEntries),
+		now:          time.Now,
+		sleep:        sleepCtx,
 	}
 }
 
@@ -245,19 +251,24 @@ func (c *Client) waitNextMinuteContext(ctx context.Context) {
 	if c.credits != nil {
 		period = c.credits.Period()
 	}
-	now := time.Now().UTC()
+	nowFn := c.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	sleepFn := c.sleep
+	if sleepFn == nil {
+		sleepFn = sleepCtx
+	}
+	now := nowFn().UTC()
 	next := now.Truncate(period).Add(period)
-	wait := time.Until(next) + 50*time.Millisecond
+	wait := next.Sub(now) + 50*time.Millisecond
 	if wait < 0 {
 		wait = 50 * time.Millisecond
 	}
-	c.log.Warn("credit budget exhausted, waiting for next window", "wait", wait.String(), "period", period.String())
-	t := time.NewTimer(wait)
-	defer t.Stop()
-	select {
-	case <-t.C:
-	case <-ctx.Done():
+	if c.log != nil {
+		c.log.Warn("credit budget exhausted, waiting for next window", "wait", wait.String(), "period", period.String())
 	}
+	_ = sleepFn(ctx, wait)
 }
 
 func is429(raw any) bool {
