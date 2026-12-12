@@ -120,6 +120,27 @@ Measured with the live API (12 Dec 2026, 11:13–11:25 UTC):
 
 `GET /metrics` → `stream_reconcile.{reconciles,skips,errors,max_stream_vs_api_close_drift_pct}`.
 
+### Rule semantics (organiser clarifications)
+
+- **`output`** picks the line of a multi-line indicator: `macd` → `macd` (default),
+  `macd_signal`, `macd_hist`; `bbands` → `upper_band` (default), `middle_band`, `lower_band`.
+  An unknown output is a `400`. `macd` accepts `fast_period`, `slow_period` and `signal_period`,
+  and `bbands` accepts `sd`. Daily rules forward them to Twelve Data, and stream rules
+  compute them from candles. The UI builder has a line picker for both indicators.
+- **Mixing `1day` with stream intervals** (`1min`, `5min`, `1h`) in one rule is a `400`
+  (`cannot mix 1day indicators with stream intervals`). Daily candles and stream candles run on
+  different clocks, so such a rule has no well-defined moment to fire. Create one rule per mode.
+- **Closed candles only:** daily backtests drop today's (UTC) still-open candle, so `days=30`
+  means the last 30 closed days.
+- **`EVAL:` symbols** behave like real symbols fed by `/eval/ticks`. An interval with no ticks
+  produces no candle, and nothing is filled in. With no API warm-up, an indicator that lacks
+  enough candles makes its comparison false, so no alert fires.
+- **Crosses** of an indicator are true only on the tick that closes the candle where the cross
+  happened, and false on later ticks.
+- **WebSocket timestamps** give the minute the price belongs to, and that picks the candle.
+  `triggered_at` and latency use the arrival time. A price stamped with an older minute
+  corrects that closed candle's close instead of opening a new candle.
+
 ### Hardening
 
 - The Twelve Data API key is redacted from every upstream error, so it never reaches an HTTP

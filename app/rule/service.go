@@ -56,8 +56,12 @@ func (s *Service) Create(ctx context.Context, userID string, req CreateRequest) 
 			return CreateResponse{}, apperr.Invalid("symbols[%d]: must not contain whitespace or control characters", i)
 		}
 	}
-	if _, err := condition.ParseCondition(req.Condition); err != nil {
+	node, err := condition.ParseCondition(req.Condition)
+	if err != nil {
 		return CreateResponse{}, apperr.Invalid("condition: %v", err)
+	}
+	if err := checkIntervalMix(node); err != nil {
+		return CreateResponse{}, err
 	}
 	id := newID()
 	rule := Rule{
@@ -90,6 +94,24 @@ func (s *Service) Delete(ctx context.Context, userID, ruleID string) error {
 	}
 	if s.notifier != nil {
 		s.notifier.NotifySymbolsChanged()
+	}
+	return nil
+}
+
+// checkIntervalMix rejects rules that combine 1day indicators (closed daily
+// candles, REST) with stream intervals (candles built from ticks): the two are
+// evaluated on different clocks, so a mixed rule has no well-defined moment to fire.
+func checkIntervalMix(node *condition.Node) error {
+	daily, stream := false, false
+	node.WalkIndicators(func(ind *condition.Indicator) {
+		if ind.Interval == "1day" {
+			daily = true
+		} else {
+			stream = true
+		}
+	})
+	if daily && stream {
+		return apperr.Invalid("condition: cannot mix 1day indicators with stream intervals (1min, 5min, 1h) in one rule; create one rule per mode")
 	}
 	return nil
 }

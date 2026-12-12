@@ -239,3 +239,24 @@ func TestCompletedBarsDropsFormingBar(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// (6) A price stamped with an older minute corrects that closed candle's close
+// and does not disturb the forming candle.
+func TestStreamBookLateMinuteCorrectsClosedCandle(t *testing.T) {
+	b := NewStreamBook(nil, nil)
+	sym := "EVAL:LATE"
+	b.EnsureIndicators(sym, []*condition.Indicator{{Name: "sma", Interval: "1min", TimePeriod: 1}})
+	key := condition.IndicatorKey(&condition.Indicator{Name: "sma", Interval: "1min", TimePeriod: 1})
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	b.OnTick(ctx, sym, 1, t0.Add(10*time.Second))
+	if got := b.OnTick(ctx, sym, 2, t0.Add(65*time.Second))[key]; got != 1 {
+		t.Fatalf("after close sma=%v want 1", got)
+	}
+	if got := b.OnTick(ctx, sym, 5, t0)[key]; got != 5 {
+		t.Fatalf("late 10:00 price should correct the closed close: sma=%v want 5", got)
+	}
+	if got := b.OnTick(ctx, sym, 3, t0.Add(125*time.Second))[key]; got != 2 {
+		t.Fatalf("10:01 candle must keep close 2: sma=%v", got)
+	}
+}

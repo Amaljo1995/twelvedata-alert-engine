@@ -235,6 +235,10 @@ func (b *StreamBook) OnTick(_ context.Context, symbol string, price float64, ts 
 		return b.snapshotLocked(st)
 	}
 	for _, builder := range st.builders {
+		if builder.has && bucketStart(ts, builder.dur).Before(builder.start) {
+			b.correctClosedLocked(st, builder.Interval, bucketStart(ts, builder.dur), price)
+			continue
+		}
 		c, ok := builder.Add(price, ts)
 		if !ok || c == nil {
 			continue
@@ -246,6 +250,22 @@ func (b *StreamBook) OnTick(_ context.Context, symbol string, price float64, ts 
 		}
 	}
 	return b.snapshotLocked(st)
+}
+
+// correctClosedLocked applies a late price for an already-closed candle as a
+// correction to that candle's close, rather than as a tick in a new candle.
+func (b *StreamBook) correctClosedLocked(st *symbolState, interval string, start time.Time, price float64) {
+	hist := st.history[interval]
+	for i := len(hist) - 1; i >= 0; i-- {
+		if hist[i].start.Equal(start) {
+			hist[i].close = price
+			b.recomputeLocked(st, interval)
+			return
+		}
+		if hist[i].start.Before(start) {
+			return
+		}
+	}
 }
 
 // scheduleReconcile fetches recent bars after each of ReconcileDelays until the

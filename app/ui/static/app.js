@@ -20,11 +20,16 @@
     { name: "rsi", label: "RSI", period: "14" },
     { name: "sma", label: "SMA", period: "20" },
     { name: "ema", label: "EMA", period: "20" },
-    { name: "macd", label: "MACD line (12/26/9)", period: "" },
-    { name: "bbands", label: "Bollinger middle band", period: "20" },
+    { name: "macd", label: "MACD (12/26/9)", period: "" },
+    { name: "bbands", label: "Bollinger Bands", period: "20" },
     { name: "roc", label: "ROC · % change", period: "9" },
   ];
   const CUSTOM_IND = "__custom";
+  // `output` picks one line of a multi-line indicator; the first is the API default.
+  const OUTPUTS = {
+    macd: [["macd", "MACD line"], ["macd_signal", "Signal line"], ["macd_hist", "Histogram"]],
+    bbands: [["upper_band", "Upper band"], ["middle_band", "Middle band"], ["lower_band", "Lower band"]],
+  };
   const INTERVALS = { daily: ["1day"], stream: ["1min", "5min", "1h"] };
   const DEFAULT_INTERVAL = { daily: "1day", stream: "5min" };
   const MODE_HINTS = {
@@ -153,7 +158,9 @@
       case "indicator": {
         const ind = { name: o.name, interval: o.interval };
         if (String(o.period).trim() !== "") ind.time_period = numOrText(o.period);
-        return { indicator: Object.assign(ind, o.extra) };
+        Object.assign(ind, o.extra);
+        if (o.output) ind.output = o.output;
+        return { indicator: ind };
       }
       default: return o.value;
     }
@@ -178,10 +185,11 @@
         if (!isObj(v) || typeof v.name !== "string" || typeof v.interval !== "string") return raw;
         if ("time_period" in v && typeof v.time_period !== "number") return raw;
         const extra = {};
-        for (const k of Object.keys(v)) if (!["name", "interval", "time_period"].includes(k)) extra[k] = v[k];
+        for (const k of Object.keys(v)) if (!["name", "interval", "time_period", "output"].includes(k)) extra[k] = v[k];
         return {
           kind: "indicator", name: v.name, interval: v.interval,
           period: "time_period" in v ? String(v.time_period) : "", extra,
+          output: typeof v.output === "string" ? v.output : "",
         };
       }
       default: return raw;
@@ -446,11 +454,23 @@
       onchange: (e) => {
         o.name = e.target.value;
         o.period = INDICATORS.find((i) => i.name === o.name).period;
+        o.output = "";
         changed(n, true);
       },
     }, nameOpts, known ? o.name : CUSTOM_IND));
     if (!known) {
       wrap.append(textInput("custom-name", "name", o.name, "e.g. adx", (v) => { o.name = v.trim(); }));
+    }
+    const lines = OUTPUTS[o.name];
+    if (lines) {
+      const opts = lines.map(([value, label]) => ({ value, label }));
+      if (o.output && !lines.some(([v]) => v === o.output)) {
+        opts.push({ value: o.output, label: o.output + " (unknown)" });
+      }
+      wrap.append(select({
+        class: cls("ind-output", "output"), "data-key": key("output"), "aria-label": "Line",
+        onchange: (e) => { o.output = e.target.value === lines[0][0] ? "" : e.target.value; changed(n, false); },
+      }, opts, o.output || lines[0][0]));
     }
     const intervals = INTERVALS[state.mode].includes(o.interval)
       ? INTERVALS[state.mode] : INTERVALS[state.mode].concat([o.interval]);
@@ -674,6 +694,7 @@
     }
     if (/indicator\.name/.test(text)) return "name";
     if (/time_period/.test(text)) return "period";
+    if (/\.output\b/.test(text)) return "output";
     if (/interval/.test(text)) return "interval";
     if (/^value\b/.test(text)) return "value";
     if (/^field\b/.test(text)) return "field";
@@ -778,7 +799,8 @@
     if (isObj(o.indicator)) {
       const i = o.indicator;
       const args = [i.time_period, i.interval].filter((x) => x !== undefined && x !== "").join(", ");
-      return escapeHtml(String(i.name || "indicator").toUpperCase() + "(" + args + ")");
+      const line = i.output ? " " + i.output : "";
+      return escapeHtml(String(i.name || "indicator").toUpperCase() + "(" + args + ")" + line);
     }
     return escapeHtml(JSON.stringify(o));
   }

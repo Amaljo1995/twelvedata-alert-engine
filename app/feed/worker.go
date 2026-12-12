@@ -261,19 +261,20 @@ func (w *Worker) handleMessage(ctx context.Context, data []byte) {
 			}
 		}
 	}
-	// Twelve Data often buckets quotes to the minute. If the exchange timestamp is
-	// coarse and lagging, use receive time so triggered_at≈detection (level 5 <1s).
-	if ts.Truncate(time.Minute).Equal(ts) && now.Sub(ts) > 2*time.Second {
-		ts = now
-		w.receiveTimeFallbacks.Add(1)
-	}
+	// The WebSocket timestamp is the minute the price belongs to; it picks the
+	// candle. The event happened when it arrived, which drives triggered_at and
+	// latency. An older minute corrects that closed candle's close.
 	if ts.After(now) {
 		ts = now
+	}
+	if ts.Truncate(time.Minute).Equal(ts) && now.Sub(ts) > 2*time.Second {
+		w.receiveTimeFallbacks.Add(1)
 	}
 	_ = w.engine.ProcessTick(ctx, engine.Tick{
 		Symbol:     symbol,
 		Price:      price,
-		Timestamp:  ts,
+		Timestamp:  now,
+		CandleTime: ts,
 		ReceivedAt: now,
 	})
 }

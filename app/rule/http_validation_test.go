@@ -51,6 +51,8 @@ func TestCreateRuleValidation400(t *testing.T) {
 		struct{ name, body, want string }{"long symbol", ruleBody(`["`+strings.Repeat("A", MaxSymbolLen+1)+`"]`, priceCmp), "symbols[0]"},
 		struct{ name, body, want string }{"symbol with space", ruleBody(`["BTC USD"]`, priceCmp), "symbols[0]"},
 		struct{ name, body, want string }{"too deep", ruleBody(`["BTC/USD"]`, nested(condition.MaxDepth+1)), "nesting deeper"},
+		struct{ name, body, want string }{"mixed daily and stream", ruleBody(`["BTC/USD"]`, `{"all":[{"left":{"indicator":{"name":"rsi","interval":"1day","time_period":14}},"op":"lt","right":{"value":30}},{"left":{"indicator":{"name":"rsi","interval":"1min","time_period":14}},"op":"lt","right":{"value":30}}]}`), "cannot mix"},
+		struct{ name, body, want string }{"unknown output", ruleBody(`["BTC/USD"]`, `{"left":{"indicator":{"name":"macd","interval":"1day","output":"macd_signall"}},"op":"gt","right":{"value":0}}`), "output"},
 		struct{ name, body, want string }{"too wide", ruleBody(`["BTC/USD"]`, wide(condition.MaxGroupWidth+1)), "at most"},
 	)
 	for _, tc := range cases {

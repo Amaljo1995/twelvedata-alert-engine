@@ -22,6 +22,9 @@ type Tick struct {
 	Price      float64
 	Timestamp  time.Time
 	ReceivedAt time.Time // wall clock when the tick entered the engine (latency start)
+	// CandleTime is the minute the price belongs to (WebSocket timestamp); it
+	// picks the candle. Zero means Timestamp.
+	CandleTime time.Time
 }
 
 // Rule is the engine's view of a persisted rule.
@@ -125,7 +128,11 @@ func (s *Service) ProcessTick(ctx context.Context, tick Tick) error {
 			}
 		}
 		// Advance candles once per tick; closed candles are reconciled to REST closes.
-		_ = s.book.OnTick(ctx, tick.Symbol, tick.Price, tick.Timestamp)
+		candleTS := tick.CandleTime
+		if candleTS.IsZero() {
+			candleTS = tick.Timestamp
+		}
+		_ = s.book.OnTick(ctx, tick.Symbol, tick.Price, candleTS)
 	} else {
 		for i, r := range rules {
 			node, err := condition.ParseCondition(r.Condition)

@@ -275,6 +275,14 @@ components:
         macd, bbands, roc. time_period must be a positive integer when required.
         Wrong JSON types and unknown fields return 400 naming the field.
         Trees may nest at most 64 levels and each all/any holds at most 500 entries.
+        Multi-line indicators pick a line with `output`: macd -> macd (default),
+        macd_signal, macd_hist; bbands -> upper_band (default), middle_band,
+        lower_band. An unknown output returns 400. macd accepts fast_period,
+        slow_period, signal_period; bbands accepts sd.
+        A rule may not mix 1day indicators with stream intervals (1min, 5min,
+        1h): that returns 400. Daily backtests use closed candles only; today's
+        (UTC) open candle never counts. Stream indicators without enough
+        candles (e.g. a new EVAL: symbol) make the comparison false.
       type: object
       additionalProperties: true
     Alert:
